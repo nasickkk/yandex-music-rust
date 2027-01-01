@@ -3,6 +3,7 @@ use crate::audio::{Action, AudioState, AudioStatus};
 use playback_core::{Wave, Source, Recommendation, EndReason};
 use playback_core::external::{ExternalAttempt, Ticket, Event, Effect};
 use crate::store::Store;
+use crate::feedback::Delivery;
 use tauri::State;
 use tokio::sync::Mutex;
 use ya_music::{AccessToken, Client, SearchScope, Track, Account};
@@ -25,9 +26,11 @@ struct RadioCursor {
     pending: std::collections::VecDeque<CatalogTrack>,
     playing: Option<WavePlaying>,
     external: Option<ExternalPlaying>,
+    wave_started_attempted: bool,
+    feedback_warning: bool,
 }
 
-struct WavePlaying { core_attempt: u64, engine_attempt: u64 }
+struct WavePlaying { core_attempt: u64, engine_attempt: u64, feedback: Delivery }
 struct ExternalPlaying { bridge: ExternalAttempt, track: CatalogTrack, revision: u64 }
 
 const MAX_SEEN: usize = 1000;
@@ -231,7 +234,7 @@ pub async fn yandex_wave_start(state: State<'_, YandexState>, audio: State<'_, A
         .map_err(api_error)?;
     let generation = guard.generation.checked_add(1).ok_or("Перезапустите приложение")?;
     stop_remote(audio.inner()).await?;
-    let mut cursor = RadioCursor { client: c, wave: Wave::new(session.id.clone()), session_id: session.id, seen: Default::default(), pending: Default::default(), playing: None, external: None };
+    let mut cursor = RadioCursor { client: c, wave: Wave::new(session.id.clone()), session_id: session.id, seen: Default::default(), pending: Default::default(), playing: None, external: None, wave_started_attempted: false, feedback_warning: false };
     let page = radio_page(&mut cursor, generation, session.batch);
     guard.generation = generation;
     guard.cursor = Some(cursor);
@@ -354,6 +357,70 @@ async fn play_source(audio: &AudioState, revision: u64, source: Prepared) -> Res
     }).await.map_err(|_| "Ошибка аудиодвижка".to_string())?
 }
 
+// Never retry a feedback POST after an ambiguous timeout. Recommendation
+// delivery and playback must continue even when feedback is unavailable.
+async fn send_feedback(client: &Client, session: &str, feedback: &ya_music::WaveFeedback) -> bool {
+    matches!(tokio::time::timeout(std::time::Duration::from_secs(3),
+        client.send_radio_feedback(session, feedback)).await, Ok(Ok(())))
+}
+
+async fn observe_feedback(cursor: &mut RadioCursor, observed: &AudioStatus) -> bool {
+    let Some(active) = cursor.playing.as_mut() else { return true; };
+    let Some(plan) = cursor.wave.current() else { return true; };
+    if active.engine_attempt != observed.attempt || active.core_attempt != plan.attempt ||
+        plan.original.session_id != cursor.session_id ||
+        !matches!(observed.phase, "playing" | "paused" | "ended") { return true; }
+    if !matches!(&plan.source, Source::Yandex { track_id } if track_id == &plan.original.track_id) {
+        return true;
+    }
+    let Some(event) = active.feedback.begin(plan, observed.played) else {
+        return active.feedback.attempted();
+    };
+    if !cursor.wave_started_attempted {
+        cursor.wave_started_attempted = true;
+        if !send_feedback(&cursor.client, &cursor.session_id, &ya_music::WaveFeedback::WaveStarted).await {
+            cursor.feedback_warning = true;
+        }
+    }
+    let ok = send_feedback(&cursor.client, &cursor.session_id, &event).await;
+    active.feedback.acknowledge(ok);
+    cursor.feedback_warning |= !ok;
+    true
+}
+
+#[tauri::command]
+pub async fn yandex_wave_observe(generation: u64, expected_attempt: u64,
+    state: State<'_, YandexState>, audio: State<'_, AudioState>) -> Result<bool, String> {
+    let mut guard = state.0.lock().await;
+    if generation != guard.generation { return Ok(true); }
+    let Some(cursor) = guard.cursor.as_mut() else { return Ok(true); };
+    if cursor.playing.as_ref().map(|p| p.engine_attempt) != Some(expected_attempt) {
+        return Ok(true);
+    }
+    let (observed, _) = audio_snapshot(audio.inner()).await?;
+    if observed.attempt != expected_attempt { return Ok(true); }
+    let done = observe_feedback(cursor, &observed).await;
+    if cursor.feedback_warning { return Err("Обратная связь Яндексу не подтверждена; воспроизведение продолжается.".into()); }
+    Ok(done)
+}
+
+async fn finish_feedback(cursor: &mut RadioCursor, observed: &AudioStatus, reason: EndReason) {
+    // When the user switched sources, the snapshot belongs to another track.
+    // An idle snapshot after Stop has no reliable terminal reason.
+    if !matches!(observed.phase, "playing" | "paused" | "ended") { return; }
+    if cursor.playing.as_ref().map(|p| p.engine_attempt) != Some(observed.attempt) { return; }
+    if reason == EndReason::Finished && observed.phase != "ended" { return; }
+    observe_feedback(cursor, observed).await;
+    let Some(active) = cursor.playing.as_ref() else { return; };
+    let Some(plan) = cursor.wave.current() else { return; };
+    if active.core_attempt != plan.attempt || plan.original.session_id != cursor.session_id { return; }
+    if let Some(event) = active.feedback.terminal(plan, reason, observed.played) {
+        if !send_feedback(&cursor.client, &cursor.session_id, &event).await {
+            cursor.feedback_warning = true;
+        }
+    }
+}
+
 // Automatic callbacks require the exact engine attempt and a genuine ended state.
 // Explicit continuation without an attempt is allowed only after playback stopped or changed.
 fn finish_reason(active: Option<u64>, expected: Option<u64>, observed: u64, phase: &str, skip: bool)
@@ -415,6 +482,7 @@ pub async fn yandex_wave_next(
         }).await.map_err(|_| "Ошибка аудиодвижка".to_string())??;
     }
     if let Some(reason) = reason {
+        finish_feedback(cursor, &observed, reason).await;
         if let Some(previous) = cursor.playing.take() {
             cursor.wave.finish(previous.core_attempt, reason);
         }
@@ -435,7 +503,9 @@ pub async fn yandex_wave_next(
         db.get(&next.id)?
     }.map(|r| r.source()).transpose()?;
     cursor.wave.unbind(&next.id);
-    let mut notice = None;
+    let mut notice = if std::mem::take(&mut cursor.feedback_warning) {
+        Some("Обратная связь Яндексу не подтверждена; волна продолжена.".to_string())
+    } else { None };
     let mut youtube_url = None;
     if let Some(source) = replacement {
         match &source {
@@ -500,7 +570,7 @@ pub async fn yandex_wave_next(
     };
     match result {
         Ok(audio) => {
-            cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt });
+            cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt, feedback: Delivery::default() });
             Ok(WaveNext { generation, batch_id: plan.original.batch_id, track, source: actual, audio, notice, external: None })
         }
         Err(e) => {
@@ -561,7 +631,7 @@ pub async fn yandex_wave_external_event(
             };
             match result {
                 Ok(audio) => {
-                    cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt });
+                    cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt, feedback: Delivery::default() });
                     Ok(ExternalReply { effect: "fallback", next: Some(WaveNext {
                         generation, batch_id: plan.original.batch_id, track: external.track,
                         source: "yandex", audio, notice: Some("YouTube недоступен: воспроизводится оригинал.".into()), external: None
