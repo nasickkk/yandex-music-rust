@@ -26,6 +26,7 @@ jobs:
       - run: npm run build
       - run: node --test youtube-player/bridge.test.mjs
       - run: node --check youtube-player/player.mjs
+      - run: node --experimental-strip-types --test src/brand-trigger.test.mjs
       - run: cargo +stable test --manifest-path ../Cargo.toml
       - run: cargo +stable test --manifest-path ../crates/native-audio/Cargo.toml
       - run: cargo +stable test --manifest-path src-tauri/Cargo.toml
