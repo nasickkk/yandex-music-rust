@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Yandex Music++",
+  "productName": "NOCTURN",
   "version": "0.1.0",
   "identifier": "com.ymusicplusplus.desktop",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Yandex Music++",
+        "title": "NOCTURN",
         "width": 1200,
         "height": 800,
         "minWidth": 760,
