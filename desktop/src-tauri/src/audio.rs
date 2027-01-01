@@ -7,6 +7,7 @@ use tauri::State;
 pub struct Controller {
     engine: Option<Engine>,
     eq: EqControl,
+    meter: native_audio::meter::MeterHub,
     saved_volume: Option<f32>,
     attempt: u64,
     remote: bool,
@@ -65,9 +66,11 @@ impl Controller {
         Ok(status)
     }
 
+    pub(crate) fn meter(&self)->native_audio::meter::MeterHub{self.meter.clone()}
+
     fn ensure_engine(&mut self) -> Result<(), String> {
         if self.engine.is_none() {
-            let engine=Engine::spawn_with_eq(self.eq.clone())?;
+            let engine=Engine::spawn_with_meter(self.eq.clone(),self.meter.clone())?;
             engine.request(Command::Volume(self.saved_volume.unwrap_or(1.0)))?;
             self.engine=Some(engine);
         }
