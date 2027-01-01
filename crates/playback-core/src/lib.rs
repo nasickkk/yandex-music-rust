@@ -1,3 +1,5 @@
+pub mod external;
+
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
