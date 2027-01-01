@@ -40,6 +40,19 @@ fn eligibility(status: Option<&VideoStatus>) -> Eligibility {
     Eligibility { eligible: reason == "eligible", reason }
 }
 
+// No automatic deployment or implicit trust of a user-supplied URL.
+pub(crate) fn configured_player() -> Option<String> {
+    if !cfg!(windows) { return None; }
+    let raw = option_env!("YMPP_YOUTUBE_PLAYER_URL")?;
+    let url = reqwest::Url::parse(raw).ok()?;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty()
+        || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+        || url.port_or_known_default() != Some(443) || url.host_str() == Some("tauri.localhost") {
+        return None;
+    }
+    Some(url.to_string())
+}
+
 #[tauri::command]
 pub async fn youtube_check(video_id: String) -> Result<Eligibility, String> {
     if !valid_id(&video_id) { return Err("Некорректный ID видео YouTube".into()); }
