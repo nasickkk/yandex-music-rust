@@ -27,15 +27,16 @@ impl Replacement {
     }
 }
 
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self, String> {
         Self::init(Connection::open(path).map_err(err)?)
     }
 
-    fn init(db: Connection) -> Result<Self, String> {
+    pub(crate) fn init(db: Connection) -> Result<Self, String> {
         db.busy_timeout(std::time::Duration::from_secs(3)).map_err(err)?;
+        db.execute_batch("PRAGMA foreign_keys = ON;").map_err(err)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;
         match version {
             0 => db.execute_batch("BEGIN; CREATE TABLE IF NOT EXISTS replacement (
@@ -43,8 +44,26 @@ impl Store {
                 source_kind TEXT NOT NULL CHECK(source_kind IN ('youtube','local')),
                 source_id TEXT NOT NULL
             ); PRAGMA user_version = 1; COMMIT;").map_err(err)?,
-            1 => {},
+            1 | 2 => {},
             _ => return Err("База данных создана более новой версией приложения".into()),
+        }
+        if version < 2 {
+            db.execute_batch("BEGIN;
+                CREATE TABLE library_track (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_kind TEXT NOT NULL CHECK(source_kind IN ('local','yandex')),
+                    source_id TEXT NOT NULL, title TEXT NOT NULL, artists TEXT NOT NULL DEFAULT '',
+                    favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN (0,1)),
+                    UNIQUE(source_kind, source_id)
+                );
+                CREATE TABLE library_playlist (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL);
+                CREATE TABLE library_playlist_track (
+                    playlist_id INTEGER NOT NULL REFERENCES library_playlist(id) ON DELETE CASCADE,
+                    track_id INTEGER NOT NULL REFERENCES library_track(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    PRIMARY KEY(playlist_id, track_id), UNIQUE(playlist_id, position)
+                );
+                PRAGMA user_version = 2; COMMIT;").map_err(err)?;
         }
         Ok(Self(db))
     }
