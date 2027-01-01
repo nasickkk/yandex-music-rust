@@ -7,11 +7,13 @@ import './style.css';
 import { YandexCatalog } from './YandexCatalog';
 import { Library, type LibraryTrack } from './Library';
 import { AudioSettings } from './AudioSettings';
+import { Appearance, defaults, type AppearanceState } from './Appearance';
+import { TrackCover, useCurrentCover } from './TrackCover';
 import { YoutubeFrame, type ExternalView, type ExternalReply } from './YoutubeFrame';
 
 type RepeatMode='off'|'all'|'one';
 type QueueState={tracks:LibraryTrack[];selectedId:number|null;repeatMode:RepeatMode};
-type RemoteTrack = {id:string;title:string;artists:string};
+type RemoteTrack = {id:string;title:string;artists:string;coverUrl?:string|null};
 type WaveRun = {generation:number;attempt:number;source:'local'|'yandex'};
 type WaveNext = {generation:number;batchId:string;track:RemoteTrack;source:'local'|'yandex'|'youtube';audio:AudioStatus;notice:string|null;external:ExternalView|null};
 type Replacement = { originalTrackId: string; sourceKind: 'youtube' | 'local'; sourceId: string };
@@ -22,7 +24,7 @@ const name = (path: string) => path.split(/[/\\]/).pop() || path;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 function App() {
-  const [page, setPage] = useState<'local' | 'versions' | 'yandex' | 'library' | 'queue' | 'settings'>('local');
+  const [page, setPage] = useState<'local' | 'versions' | 'yandex' | 'library' | 'queue' | 'settings' | 'appearance'>('local');
   const [files, setFiles] = useState<string[]>([]);
   const [libraryVersion,setLibraryVersion] = useState(0);
   const [queue,setQueue]=useState<QueueState>({tracks:[],selectedId:null,repeatMode:'off'});
@@ -33,6 +35,9 @@ function App() {
   useEffect(()=>{let active=true;invoke<LibraryTrack[]>('library_list',{playlist:null}).then(rows=>{if(active)setFiles(rows.filter(t=>t.sourceKind==='local').map(t=>t.sourceId));}).catch(e=>{if(active)setError(message(e));});return()=>{active=false;};},[libraryVersion]);
   const [current, setCurrent] = useState<string>();
   const [remote, setRemote] = useState<RemoteTrack>();
+  const [appearance,setAppearance]=useState<AppearanceState>({style:defaults,background:null});
+  const cover=useCurrentCover(remote,current);
+  useEffect(()=>{let alive=true;invoke<AppearanceState>('appearance_read').then(v=>{if(alive)setAppearance(v);}).catch(e=>{if(alive)setError(message(e));});return()=>{alive=false;};},[]);
   const [waveRun, setWaveRun] = useState<WaveRun>();
   const [external, setExternal] = useState<ExternalView>();
   const [waveNotice, setWaveNotice] = useState('');
@@ -288,7 +293,8 @@ function App() {
     try{await invoke('compact_window',{compact:!compact});setCompact(!compact);}
     catch(e){setCompact(false);setError(message(e));}
   }
-  return <div className={'shell'+(compact&&!external?' compact':'')}>
+  return <div className={'shell'+(compact&&!external?' compact':'')+(appearance.background?' custom-wallpaper':'')} style={{'--accent':appearance.style.accent,'--wallpaper-blur':appearance.style.blur+'px','--wallpaper-dim':appearance.style.dim/100,'--glass-opacity':appearance.style.glass/100} as React.CSSProperties}>
+    {appearance.background&&<div aria-hidden="true" className="wallpaper" style={{backgroundImage:'url("'+appearance.background+'")'}}/>}
     <aside><div className="brand"><span className="logo">≈</span> Music<span className="accent">++</span></div>
       <p className="muted small">БИБЛИОТЕКА</p>
       <button className={page==='yandex'?'nav active':'nav'} onClick={()=>{setCatalogVisited(true);setPage('yandex');}}>Яндекс Музыка</button>
@@ -299,6 +305,7 @@ function App() {
       <button className={page==='settings'?'nav active':'nav'} onClick={()=>setPage('settings')}>Настройки звука</button>
       <button disabled={!!external||audioBusy} onClick={()=>void toggleCompact()}>Мини-плеер</button>
       {mediaError&&<p className="muted small">{mediaError}</p>}
+      <button className={page==='appearance'?'nav active':'nav'} onClick={()=>setPage('appearance')}>Оформление</button>
       <div className="aside-note">0.1.0 · сборка разработки</div>
     </aside>
     <main>
@@ -309,7 +316,7 @@ function App() {
       {audioBusy && <p className="muted" role="status">Подготовка воспроизведения…</p>}
       {external && <YoutubeFrame<WaveNext> key={external.generation+':'+external.attempt} view={external} onTerminal={externalTerminal} onFailure={setError}/>}
       {catalogVisited && <div hidden={page!=='yandex'}><YandexCatalog onLibraryChanged={libraryChanged} audioBusy={audioBusy || !!external} waveActive={!!waveRun || !!external} onWavePlay={playWave} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/></div>}
-      {page==='yandex' ? null : page==='settings' ? <AudioSettings/> : page==='library' ? <Library version={libraryVersion} audioBusy={audioBusy || !!external} onImport={addFiles} onScan={scanFolder} onChanged={libraryChanged} onPlay={(t,list)=>void playQueue(t,list)}/> : page==='queue' ? <>
+      {page==='yandex' ? null : page==='appearance' ? <Appearance value={appearance} onChange={setAppearance}/> : page==='settings' ? <AudioSettings/> : page==='library' ? <Library version={libraryVersion} audioBusy={audioBusy || !!external} onImport={addFiles} onScan={scanFolder} onChanged={libraryChanged} onPlay={(t,list)=>void playQueue(t,list)}/> : page==='queue' ? <>
         <header><span className="eyebrow">PLAYBACK QUEUE</span><h1>Очередь воспроизведения</h1><p>Порядок и выбранная композиция сохраняются между запусками.</p></header>
         <div className="catalog-pages"><button className="primary" disabled={audioBusy||!!external||!queue.tracks.length} onClick={()=>{const t=queue.tracks.find(t=>t.id===queue.selectedId)||queue.tracks[0];if(t)void playQueue(t);}}>Продолжить очередь</button><button disabled={audioBusy||!!external||queue.tracks.length<2} onClick={()=>void editQueue(true)}>Перемешать порядок</button><button disabled={audioBusy||!!external} onClick={()=>void editQueue(false)}>Повтор: {queue.repeatMode==='off'?'выкл.':queue.repeatMode==='all'?'все':'один'}</button></div>
         {queue.tracks.map((t,i)=><button key={t.id} className={'track '+(queue.selectedId===t.id?'selected':'')} disabled={audioBusy||!!external} onClick={()=>void playQueue(t)}><span>{i+1}</span><span>{t.title} · {t.artists}</span><span>{t.sourceKind==='local'?'Локальный':'Яндекс'}</span></button>)}
@@ -332,7 +339,7 @@ function App() {
         {entries.map(e=><div className="entry" key={e.originalTrackId}><span>Яндекс · {e.originalTrackId}</span><span className="muted">{e.sourceKind==='local'?name(e.sourceId):'YouTube · '+e.sourceId}</span><button disabled={busy} onClick={()=>remove(e.originalTrackId)}>Удалить</button></div>)}</section>
       </>}
     </main>
-    <footer>{compact&&!external&&<div className="compact-top"><button onClick={()=>void toggleCompact()}>Развернуть</button>{error&&<span className="muted small" role="alert">{error}</span>}</div>}<div className="now"><span className="cover">♫</span><div><strong>{remote?remote.title:current?name(current):'Ничего не выбрано'}</strong><p className="muted small">{external?'Моя волна · YouTube':waveRun?'Моя волна · '+(waveRun.source==='local'?'Локальная версия':'Яндекс Музыка'):remote?'Яндекс Музыка · '+remote.artists:'Нативный аудиодвижок'} · {audio.phase==='playing'?'Воспроизведение':audio.phase==='paused'?'Пауза':audio.phase==='ended'?'Завершено':'Остановлено'}</p></div></div>
+    <footer>{compact&&!external&&<div className="compact-top"><button onClick={()=>void toggleCompact()}>Развернуть</button>{error&&<span className="muted small" role="alert">{error}</span>}</div>}<div className="now"><TrackCover url={cover}/><div><strong>{remote?remote.title:current?name(current):'Ничего не выбрано'}</strong><p className="muted small">{external?'Моя волна · YouTube':waveRun?'Моя волна · '+(waveRun.source==='local'?'Локальная версия':'Яндекс Музыка'):remote?'Яндекс Музыка · '+remote.artists:'Нативный аудиодвижок'} · {audio.phase==='playing'?'Воспроизведение':audio.phase==='paused'?'Пауза':audio.phase==='ended'?'Завершено':'Остановлено'}</p></div></div>
       {external ? <p className="muted">Управление в видимом YouTube-плеере</p> : <div className="controls"><button aria-label="Предыдущий трек" disabled={audioBusy || (queueAttempt!==undefined?!queueNext(-1):!current || files.indexOf(current)<=0)} onClick={()=>step(-1)}>‹</button>
       <div className="native-controls"><div className="transport">
         <button aria-label={audio.phase==='playing'?'Пауза':'Воспроизвести'} disabled={audioBusy || (!current && !remote)} onClick={()=>{if(audio.phase==='playing')void audioAction({type:'pause'});else if(audio.phase==='paused')void audioAction({type:'resume'});else if(queueAttempt!==undefined){const t=queue.tracks.find(t=>t.id===queue.selectedId);if(t)void playQueue(t);}else if(remote)void playRemote(remote);else if(current)void audioAction({type:'play',path:current});}}>{audio.phase==='playing'?'Ⅱ':'▶'}</button>
