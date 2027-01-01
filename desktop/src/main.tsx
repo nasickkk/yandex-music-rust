@@ -5,6 +5,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { YandexCatalog } from './YandexCatalog';
 import { Library, type LibraryTrack } from './Library';
+import { AudioSettings } from './AudioSettings';
 import { YoutubeFrame, type ExternalView, type ExternalReply } from './YoutubeFrame';
 
 type RepeatMode='off'|'all'|'one';
@@ -20,7 +21,7 @@ const name = (path: string) => path.split(/[/\\]/).pop() || path;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 function App() {
-  const [page, setPage] = useState<'local' | 'versions' | 'yandex' | 'library' | 'queue'>('local');
+  const [page, setPage] = useState<'local' | 'versions' | 'yandex' | 'library' | 'queue' | 'settings'>('local');
   const [files, setFiles] = useState<string[]>([]);
   const [libraryVersion,setLibraryVersion] = useState(0);
   const [queue,setQueue]=useState<QueueState>({tracks:[],selectedId:null,repeatMode:'off'});
@@ -257,6 +258,7 @@ function App() {
       <button className={page==='queue'?'nav active':'nav'} onClick={()=>setPage('queue')}>Очередь воспроизведения</button>
       <button className={page==='local'?'nav active':'nav'} onClick={()=>setPage('local')}>Локальная музыка</button>
       <button className={page==='versions'?'nav active':'nav'} onClick={()=>setPage('versions')}>Альтернативные версии</button>
+      <button className={page==='settings'?'nav active':'nav'} onClick={()=>setPage('settings')}>Настройки звука</button>
       <div className="aside-note">0.1.0 · сборка разработки</div>
     </aside>
     <main>
@@ -267,7 +269,7 @@ function App() {
       {audioBusy && <p className="muted" role="status">Подготовка воспроизведения…</p>}
       {external && <YoutubeFrame<WaveNext> key={external.generation+':'+external.attempt} view={external} onTerminal={externalTerminal} onFailure={setError}/>}
       {catalogVisited && <div hidden={page!=='yandex'}><YandexCatalog onLibraryChanged={libraryChanged} audioBusy={audioBusy || !!external} waveActive={!!waveRun || !!external} onWavePlay={playWave} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/></div>}
-      {page==='yandex' ? null : page==='library' ? <Library version={libraryVersion} audioBusy={audioBusy || !!external} onImport={addFiles} onScan={scanFolder} onChanged={libraryChanged} onPlay={(t,list)=>void playQueue(t,list)}/> : page==='queue' ? <>
+      {page==='yandex' ? null : page==='settings' ? <AudioSettings/> : page==='library' ? <Library version={libraryVersion} audioBusy={audioBusy || !!external} onImport={addFiles} onScan={scanFolder} onChanged={libraryChanged} onPlay={(t,list)=>void playQueue(t,list)}/> : page==='queue' ? <>
         <header><span className="eyebrow">PLAYBACK QUEUE</span><h1>Очередь воспроизведения</h1><p>Порядок и выбранная композиция сохраняются между запусками.</p></header>
         <div className="catalog-pages"><button className="primary" disabled={audioBusy||!!external||!queue.tracks.length} onClick={()=>{const t=queue.tracks.find(t=>t.id===queue.selectedId)||queue.tracks[0];if(t)void playQueue(t);}}>Продолжить очередь</button><button disabled={audioBusy||!!external||queue.tracks.length<2} onClick={()=>void editQueue(true)}>Перемешать порядок</button><button disabled={audioBusy||!!external} onClick={()=>void editQueue(false)}>Повтор: {queue.repeatMode==='off'?'выкл.':queue.repeatMode==='all'?'все':'один'}</button></div>
         {queue.tracks.map((t,i)=><button key={t.id} className={'track '+(queue.selectedId===t.id?'selected':'')} disabled={audioBusy||!!external} onClick={()=>void playQueue(t)}><span>{i+1}</span><span>{t.title} · {t.artists}</span><span>{t.sourceKind==='local'?'Локальный':'Яндекс'}</span></button>)}
