@@ -21,16 +21,21 @@ export function YoutubeFrame<T>({view,onTerminal,onFailure}:{view:ExternalView;o
     const frame=document.createElement('iframe');
     frame.title='YouTube — альтернативная версия';
     frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');
-    frame.allow='fullscreen; encrypted-media; picture-in-picture';
+    frame.allow="fullscreen; encrypted-media; picture-in-picture 'none'";
     frame.referrerPolicy='strict-origin-when-cross-origin';
     frame.src=url.href;
     frame.className='youtube-frame';
-    let disposed=false,closing=false,started=false,ready=false;
+    let disposed=false,closing=false,started=false,ready=false,visible=false;
     let queue=Promise.resolve();
     const send=(type:string)=>frame.contentWindow?.postMessage({type,ticket},origin);
     const request=(event:string)=>invoke<ExternalReply<T>>('yandex_wave_external_event',{...ticket,event});
     const timer=window.setTimeout(()=>{if(!ready)enqueue('Error');},20000);
+    const observer=new IntersectionObserver(entries=>{
+      visible=(entries[0]?.intersectionRatio || 0)>0.5;
+      if(!visible){send('pause');enqueue('Hidden');}
+    },{threshold:[0,0.5,0.51,1]});
     function removeFrame(){
+      observer.disconnect();
       window.clearTimeout(timer);
       window.removeEventListener('message',onMessage);
       document.removeEventListener('visibilitychange',onVisibility);
@@ -73,12 +78,14 @@ export function YoutubeFrame<T>({view,onTerminal,onFailure}:{view:ExternalView;o
           e.data.ticket?.attempt!==ticket.attempt || !playerEvents.has(e.data.event))return;
       // Child page cannot acknowledge its own destruction.
       enqueue(e.data.event);
+      if(e.data.event==='Playing' && (!visible || document.visibilityState!=='visible')) {send('pause');enqueue('Hidden');}
     }
     function onVisibility(){if(document.visibilityState!=='visible'){send('pause');enqueue('Hidden');}}
     action.current=enqueue;
     window.addEventListener('message',onMessage);
     document.addEventListener('visibilitychange',onVisibility);
     target.appendChild(frame);
+    observer.observe(frame);
     return ()=>{disposed=true;action.current=()=>{};removeFrame();};
   },[view.generation,view.attempt,view.videoId,view.url]);
   return <section className="youtube-panel">
