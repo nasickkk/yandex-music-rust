@@ -1,0 +1,17 @@
+name: Native audio prototype CI
+on:
+  push:
+    branches: ['feature/native-audio']
+    paths: ['crates/native-audio/**', '.github/workflows/native-audio-ci.yml']
+  pull_request:
+    paths: ['crates/native-audio/**', '.github/workflows/native-audio-ci.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --manifest-path crates/native-audio/Cargo.toml
+      - run: cargo +stable check --manifest-path crates/native-audio/Cargo.toml --examples
