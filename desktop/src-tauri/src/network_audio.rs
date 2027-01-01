@@ -1,0 +1,66 @@
+use native_audio::MAX_MEMORY_AUDIO_BYTES;
+use std::time::Duration;
+
+fn allowed_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "Некорректный адрес аудиопотока")?;
+    let host = url.host_str().unwrap_or("");
+    let allowed = ["yandex.net", "yandex.ru", "yandex.com"].iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
+    if url.scheme() != "https" || !allowed || url.port_or_known_default() != Some(443)
+        || !url.username().is_empty() || url.password().is_some() {
+        return Err("Неподдерживаемый адрес аудиопотока".into());
+    }
+    Ok(url)
+}
+
+fn extend_buffer(out: &mut Vec<u8>, chunk: &[u8]) -> Result<(), String> {
+    if chunk.len() > MAX_MEMORY_AUDIO_BYTES.saturating_sub(out.len()) {
+        return Err("Аудиопоток превышает лимит буфера 24 МиБ".into());
+    }
+    out.extend_from_slice(chunk);
+    Ok(())
+}
+
+pub async fn fetch(raw: &str) -> Result<Vec<u8>, String> {
+    let url = allowed_url(raw)?;
+    // No OAuth header, cookies, redirect, disk file or frontend URL exposure.
+    let http = reqwest::Client::builder()
+        .https_only(true).redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(35))
+        .build().map_err(|_| "Не удалось создать аудиоклиент")?;
+    let mut res = http.get(url).send().await.map_err(|_| "Не удалось получить аудиопоток")?;
+    if res.status() != reqwest::StatusCode::OK {
+        return Err("Сервер не предоставил полный аудиопоток".into());
+    }
+    if res.content_length().is_some_and(|n| n > MAX_MEMORY_AUDIO_BYTES as u64) {
+        return Err("Аудиопоток превышает лимит буфера 24 МиБ".into());
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| "Ошибка чтения аудиопотока")? {
+        extend_buffer(&mut out, &chunk)?;
+    }
+    if out.is_empty() { return Err("Пустой аудиопоток".into()); }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restricts_transport_and_hosts() {
+        assert!(allowed_url("https://storage.yandex.net/test").is_ok());
+        for url in ["http://storage.yandex.net/test", "https://yandex.net.example.org/test",
+            "https://127.0.0.1/test", "https://user@yandex.net/test",
+            "https://storage.yandex.net:444/test"] {
+            assert!(allowed_url(url).is_err());
+        }
+    }
+
+    #[test]
+    fn bounded_buffer_rejects_overflow_without_mutation() {
+        let mut data = vec![0; MAX_MEMORY_AUDIO_BYTES - 1];
+        extend_buffer(&mut data, &[1]).unwrap();
+        assert!(extend_buffer(&mut data, &[2]).is_err());
+        assert_eq!(data.len(), MAX_MEMORY_AUDIO_BYTES);
+    }
+}
