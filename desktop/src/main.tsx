@@ -10,6 +10,7 @@ import { AudioSettings } from './AudioSettings';
 import { Appearance, defaults, type AppearanceState } from './Appearance';
 import { TrackCover, useCurrentCover } from './TrackCover';
 import { RadialVisualizer } from './RadialVisualizer';
+import { Brand } from './Brand';
 import { YoutubeFrame, type ExternalView, type ExternalReply } from './YoutubeFrame';
 
 type RepeatMode='off'|'all'|'one';
@@ -296,7 +297,7 @@ function App() {
   }
   return <div className={'shell'+(compact&&!external?' compact':'')+(appearance.background?' custom-wallpaper':'')} style={{'--accent':appearance.style.accent,'--wallpaper-blur':appearance.style.blur+'px','--wallpaper-dim':appearance.style.dim/100,'--glass-opacity':appearance.style.glass/100} as React.CSSProperties}>
     {appearance.background&&<div aria-hidden="true" className="wallpaper" style={{backgroundImage:'url("'+appearance.background+'")'}}/>}
-    <aside><div className="brand"><span className="logo">≈</span> Music<span className="accent">++</span></div>
+    <aside><Brand volume={audio.volume} external={!!external}/>
       <p className="muted small">БИБЛИОТЕКА</p>
       <button className={page==='yandex'?'nav active':'nav'} onClick={()=>{setCatalogVisited(true);setPage('yandex');}}>Яндекс Музыка</button>
       <button className={page==='library'?'nav active':'nav'} onClick={()=>setPage('library')}>Моя библиотека</button>
