@@ -1,4 +1,5 @@
 use serde::Serialize;
+use crate::audio::{AudioState, AudioStatus};
 use tauri::State;
 use tokio::sync::Mutex;
 use ya_music::{AccessToken, Client, SearchScope, Track, Account};
@@ -141,11 +142,12 @@ async fn stored() -> Result<Option<Zeroizing<String>>, String> {
 }
 
 #[tauri::command]
-pub async fn yandex_login(token: String, state: State<'_, YandexState>) -> Result<Profile, String> {
+pub async fn yandex_login(token: String, state: State<'_, YandexState>, audio: State<'_, AudioState>) -> Result<Profile, String> {
     let token = Zeroizing::new(token);
     let mut guard = state.0.lock().await;
     let c = client(token.trim())?;
     let result = profile(&c).await?;
+    stop_remote(audio.inner()).await?;
     // Only overwrite existing credentials after verification.
     tauri::async_runtime::spawn_blocking(move || write_token(token.trim()))
         .await.map_err(|_| "Ошибка хранилища".to_string())??;
@@ -161,8 +163,9 @@ pub async fn yandex_profile(state: State<'_, YandexState>) -> Result<Option<Prof
 }
 
 #[tauri::command]
-pub async fn yandex_logout(state: State<'_, YandexState>) -> Result<(), String> {
+pub async fn yandex_logout(state: State<'_, YandexState>, audio: State<'_, AudioState>) -> Result<(), String> {
     let mut guard = state.0.lock().await;
+    stop_remote(audio.inner()).await?;
     tauri::async_runtime::spawn_blocking(delete_token)
         .await.map_err(|_| "Ошибка хранилища".to_string())??;
     guard.cursor = None;
@@ -275,6 +278,39 @@ pub async fn yandex_playback_check(track_id: String, state: State<'_, YandexStat
         .map_err(api_error)?;
     // Signed URLs and encryption keys never cross the frontend IPC boundary.
     Ok(access_status(p.access, p.stream.as_ref()))
+}
+
+async fn stop_remote(audio: &AudioState) -> Result<(), String> {
+    let audio = std::sync::Arc::clone(audio);
+    tauri::async_runtime::spawn_blocking(move || {
+        audio.lock().map_err(|_| "Ошибка аудиодвижка".to_string())?.stop_remote()
+    }).await.map_err(|_| "Ошибка аудиодвижка".to_string())?
+}
+
+#[tauri::command]
+pub async fn yandex_play_track(track_id: String, state: State<'_, YandexState>, audio: State<'_, AudioState>) -> Result<AudioStatus, String> {
+    if track_id.is_empty() || track_id.len() > 128 ||
+        !track_id.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+        return Err("Некорректный ID трека".into());
+    }
+    // Serialize account changes and playback authorization. Never accept a URL from IPC.
+    let _guard = state.0.lock().await;
+    let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
+    let c = client(&token)?;
+    let playback = tokio::time::timeout(std::time::Duration::from_secs(20),
+        c.playback(&track_id, ya_music::StreamQuality::Standard))
+        .await.map_err(|_| "Истекло время проверки доступа".to_string())?
+        .map_err(api_error)?;
+    let status = access_status(playback.access, playback.stream.as_ref());
+    if !status.stream_ready {
+        return Err("Полный незашифрованный поток недоступен для этого аккаунта или трека".into());
+    }
+    let stream = playback.stream.ok_or("Аудиопоток недоступен")?;
+    let bytes = crate::network_audio::fetch(&stream.url).await?;
+    let audio = std::sync::Arc::clone(audio.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        audio.lock().map_err(|_| "Ошибка аудиодвижка".to_string())?.play_memory(bytes)
+    }).await.map_err(|_| "Ошибка аудиодвижка".to_string())?
 }
 
 #[cfg(test)]
