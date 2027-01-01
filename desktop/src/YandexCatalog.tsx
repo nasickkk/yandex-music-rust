@@ -9,7 +9,7 @@ type Page = {tracks: Track[]; page: number; lastPage: number};
 const msg = (e: unknown) => e instanceof Error ? e.message : String(e);
 const duration = (ms: number | null) => ms===null?'—':Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
 
-export function YandexCatalog({onReplace,onPlay,audioBusy}:{onReplace:(id:string)=>void;onPlay:(track:Track)=>Promise<void>;audioBusy:boolean}) {
+export function YandexCatalog({onReplace,onPlay,audioBusy,waveActive,onWavePlay}:{onReplace:(id:string)=>void;onPlay:(track:Track)=>Promise<void>;audioBusy:boolean;waveActive:boolean;onWavePlay:(generation:number)=>Promise<void>}) {
   const [profile,setProfile] = useState<Profile|null>(null);
   const [busy,setBusy] = useState(true);
   const [error,setError] = useState('');
@@ -90,18 +90,19 @@ export function YandexCatalog({onReplace,onPlay,audioBusy}:{onReplace:(id:string
     </section>
     {profile && <section>
       <h2>Моя волна</h2>
-      <p className="muted">Рекомендации из оригинальной радиосессии Яндекса. Можно запустить отдельный доступный трек; автоматическое продолжение волны и отправка истории прослушивания пока не подключены.</p>
+      <p className="muted">Рекомендации из оригинальной радиосессии Яндекса. Запустите очередь рекомендаций. После завершения трека приложение продолжит текущую радиосессию и применит доступную локальную альтернативу. Обратная связь Яндексу пока не отправляется.</p>
       <div className="catalog-pages">
-        <button className="primary" disabled={busy} onClick={()=>wave(true)}>{radio?'Новая сессия':'Получить рекомендации'}</button>
-        <button disabled={busy || !radio} onClick={()=>wave(false)}>Следующая порция</button>
+        <button className="primary" disabled={busy || audioBusy || waveActive} onClick={()=>wave(true)}>{radio?'Новая сессия':'Получить рекомендации'}</button>
+        <button disabled={busy || audioBusy || !radio} onClick={()=>wave(false)}>Добавить порцию в очередь</button>
+        <button className="primary" disabled={busy || audioBusy || waveActive || !radio} onClick={()=>{if(radio)void onWavePlay(radio.generation);}}>{waveActive?'Волна играет':'Слушать / продолжить волну'}</button>
       </div>
       {radio && <>
         <p className="muted small">Треков в порции: {radio.tracks.length}</p>
-        {radio.tracks.length===0 && <p className="empty">Новых треков нет. Можно запросить следующую порцию.</p>}
+        {radio.tracks.length===0 && <p className="empty">Новых треков в этой порции нет. Можно продолжить очередь или запросить следующую порцию.</p>}
         {radio.tracks.map(t=><div className="entry" key={t.id}>
           <div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div>
           <button disabled={busy} onClick={()=>checkAccess(t.id)}>Проверить доступ</button>
-          <div className="catalog-actions"><button disabled={busy || audioBusy} onClick={()=>void onPlay(t)}>Слушать</button><button disabled={busy || audioBusy} onClick={()=>onReplace(t.id)}>Привязать версию</button></div>
+          <div className="catalog-actions"><button disabled={busy || audioBusy} onClick={()=>void onPlay(t)}>Отдельно</button><button disabled={busy || audioBusy} onClick={()=>onReplace(t.id)}>Привязать версию</button></div>
         </div>)}
       </>}
       {access && <p role="status">Трек {access.id}: {access.status.access==='preview'?'доступно только превью ('+duration(access.status.previewMs)+')':access.status.access==='unavailable'?'недоступен':access.status.streamReady?'полный незашифрованный поток доступен':'полный доступ, но подходящий поток не найден'}. </p>}
