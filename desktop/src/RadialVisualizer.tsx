@@ -7,7 +7,8 @@ export function RadialVisualizer({attempt,playing,accent,cover,title,artist,onTo
   const canvas=useRef<HTMLCanvasElement>(null);
   useEffect(()=>{
     const el=canvas.current;if(!el)return;
-    const ctx=el.getContext('2d');if(!ctx)return;
+    const context=el.getContext('2d');if(!context)return;
+    const ctx:CanvasRenderingContext2D=context;
     let live=true,visible=true,pending=false,level=0,smooth=0,frame=0,last=0;
     const history=new Float32Array(72);
     let cursor=0,phase=0,width=0,height=0,ratio=1;
