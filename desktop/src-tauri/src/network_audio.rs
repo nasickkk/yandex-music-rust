@@ -1,5 +1,16 @@
 use native_audio::MAX_MEMORY_AUDIO_BYTES;
-use std::time::Duration;
+use std::{sync::OnceLock,time::Duration};
+
+static HTTP: OnceLock<Result<reqwest::Client,String>> = OnceLock::new();
+fn http_client() -> Result<&'static reqwest::Client,String> {
+    HTTP.get_or_init(|| reqwest::Client::builder()
+        .https_only(true).redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(35))
+        .pool_idle_timeout(Duration::from_secs(60)).pool_max_idle_per_host(2)
+        .build().map_err(|_| "Не удалось создать аудиоклиент".to_string()))
+        .as_ref().map_err(Clone::clone)
+}
+
 
 fn allowed_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "Некорректный адрес аудиопотока")?;
@@ -24,10 +35,7 @@ fn extend_buffer(out: &mut Vec<u8>, chunk: &[u8]) -> Result<(), String> {
 pub async fn fetch(raw: &str) -> Result<Vec<u8>, String> {
     let url = allowed_url(raw)?;
     // No OAuth header, cookies, redirect, disk file or frontend URL exposure.
-    let http = reqwest::Client::builder()
-        .https_only(true).redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(35))
-        .build().map_err(|_| "Не удалось создать аудиоклиент")?;
+    let http = http_client()?;
     let mut res = http.get(url).send().await.map_err(|_| "Не удалось получить аудиопоток")?;
     if res.status() != reqwest::StatusCode::OK {
         return Err("Сервер не предоставил полный аудиопоток".into());
@@ -35,7 +43,9 @@ pub async fn fetch(raw: &str) -> Result<Vec<u8>, String> {
     if res.content_length().is_some_and(|n| n > MAX_MEMORY_AUDIO_BYTES as u64) {
         return Err("Аудиопоток превышает лимит буфера 24 МиБ".into());
     }
-    let mut out = Vec::new();
+    // Reserve only a small initial buffer for untrusted Content-Length.
+    let capacity = res.content_length().unwrap_or(64 * 1024).min(1024 * 1024) as usize;
+    let mut out = Vec::with_capacity(capacity);
     while let Some(chunk) = res.chunk().await.map_err(|_| "Ошибка чтения аудиопотока")? {
         extend_buffer(&mut out, &chunk)?;
     }
@@ -46,6 +56,10 @@ pub async fn fetch(raw: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_is_reused() {
+        assert!(std::ptr::eq(http_client().unwrap(), http_client().unwrap()));
+    }
     #[test]
     fn restricts_transport_and_hosts() {
         assert!(allowed_url("https://storage.yandex.net/test").is_ok());
