@@ -44,7 +44,7 @@ impl Store {
                 source_kind TEXT NOT NULL CHECK(source_kind IN ('youtube','local')),
                 source_id TEXT NOT NULL
             ); PRAGMA user_version = 1; COMMIT;").map_err(err)?,
-            1 | 2 | 3 | 4 | 5 => {},
+            1 | 2 | 3 | 4 | 5 | 6 => {},
             _ => return Err("База данных создана более новой версией приложения".into()),
         }
         if version < 2 {
@@ -95,6 +95,19 @@ impl Store {
         }
         if version < 5 {
             db.execute_batch("BEGIN; ALTER TABLE sound_settings ADD COLUMN volume REAL NOT NULL DEFAULT 1.0 CHECK(volume BETWEEN 0.0 AND 1.0); PRAGMA user_version=5; COMMIT;").map_err(err)?;
+        }
+        if version < 6 {
+            db.execute_batch("BEGIN;
+                CREATE TABLE appearance (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    background BLOB,
+                    blur INTEGER NOT NULL CHECK(blur BETWEEN 0 AND 40),
+                    dim INTEGER NOT NULL CHECK(dim BETWEEN 0 AND 85),
+                    glass INTEGER NOT NULL CHECK(glass BETWEEN 35 AND 95),
+                    accent TEXT NOT NULL
+                );
+                INSERT INTO appearance VALUES(1,NULL,12,48,70,'#f4cb55');
+                PRAGMA user_version=6; COMMIT;").map_err(err)?;
         }
         Ok(Self(db))
     }
