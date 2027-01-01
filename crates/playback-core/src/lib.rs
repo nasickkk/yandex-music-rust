@@ -137,6 +137,24 @@ mod tests {
         assert_eq!(w.start_next(|_| true).unwrap().original.track_id, "2");
     }
     #[test]
+    fn local_alternative_preserves_batch_and_continues_same_session() {
+        let mut w = Wave::new("wave".into());
+        let first = rec("1");
+        let mut second = rec("2");
+        second.batch_id = "next-batch".into();
+        assert!(w.enqueue(first.clone()));
+        assert!(w.enqueue(second.clone()));
+        w.bind("1".into(), Source::Local { path: "alternative.flac".into() });
+        let p = w.start_next(|_| true).unwrap();
+        assert_eq!(p.original, first);
+        assert!(matches!(p.source, Source::Local { .. }));
+        let outcome = w.finish(p.attempt, EndReason::Finished).unwrap();
+        assert!(!outcome.native_yandex());
+        let next = w.start_next(|_| true).unwrap();
+        assert_eq!(next.original, second);
+        assert!(w.finish(p.attempt, EndReason::Finished).is_none());
+    }
+    #[test]
     fn unavailable_mapping_uses_original() {
         let mut w = wave();
         let p = w.start_next(|_| false).unwrap();
