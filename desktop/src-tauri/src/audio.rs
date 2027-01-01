@@ -7,6 +7,7 @@ use tauri::State;
 pub struct Controller {
     engine: Option<Engine>,
     eq: EqControl,
+    saved_volume: Option<f32>,
     attempt: u64,
     remote: bool,
     intent_revision: u64,
@@ -52,6 +53,27 @@ impl From<Snapshot> for AudioStatus {
 }
 
 impl Controller {
+    pub(crate) fn set_volume(&mut self, value: f32) -> Result<AudioStatus, String> {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) { return Err("Некорректная громкость".into()); }
+        if self.external.is_some() { return Err("Громкость YouTube регулируется в видеоплеере".into()); }
+        let status = if let Some(engine) = &self.engine {
+            engine.request(Command::Volume(value))?.into()
+        } else {
+            AudioStatus { attempt:0, phase:"idle", position:0.0, played:Duration::ZERO, duration:None, volume:value }
+        };
+        self.saved_volume=Some(value);
+        Ok(status)
+    }
+
+    fn ensure_engine(&mut self) -> Result<(), String> {
+        if self.engine.is_none() {
+            let engine=Engine::spawn_with_eq(self.eq.clone())?;
+            engine.request(Command::Volume(self.saved_volume.unwrap_or(1.0)))?;
+            self.engine=Some(engine);
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_eq(&self, config: EqConfig) -> Result<(), String> {
         self.eq.set(config)
     }
@@ -78,7 +100,7 @@ impl Controller {
 
     pub(crate) fn play_memory(&mut self, bytes: Vec<u8>) -> Result<AudioStatus, String> {
         if self.external.is_some() { return Err("Сначала закройте YouTube-плеер".into()); }
-        if self.engine.is_none() { self.engine = Some(Engine::spawn_with_eq(self.eq.clone())?); }
+        self.ensure_engine()?;
         self.attempt = self.attempt.checked_add(1).ok_or("Слишком много попыток")?;
         let result = self.engine.as_ref().ok_or("Аудиодвижок недоступен")?
             .request(Command::PlayMemory { attempt: self.attempt, bytes })?;
@@ -100,15 +122,13 @@ impl Controller {
                 if !path.is_absolute() || !path.is_file() {
                     return Err("Выбранный аудиофайл недоступен".into());
                 }
-                if self.engine.is_none() {
-                    self.engine = Some(Engine::spawn_with_eq(self.eq.clone())?);
-                }
+                self.ensure_engine()?;
                 self.attempt = self.attempt.checked_add(1).ok_or("Слишком много попыток")?;
                 Command::Play { attempt: self.attempt, path }
             }
             Action::Status | Action::Stop if self.engine.is_none() => {
                 return Ok(AudioStatus { attempt: 0, phase: "idle",
-                    position: 0.0, played: Duration::ZERO, duration: None, volume: 1.0 });
+                    position: 0.0, played: Duration::ZERO, duration: None, volume: self.saved_volume.unwrap_or(1.0) });
             }
             Action::Status => Command::Status,
             Action::Pause => Command::Pause,
@@ -119,7 +139,7 @@ impl Controller {
                     .map_err(|_| "Некорректная позиция")?;
                 Command::Seek(pos)
             }
-            Action::Volume { value } => Command::Volume(value),
+            Action::Volume { value } => return self.set_volume(value),
         };
         let local = matches!(&cmd, Command::Play { .. });
         let stop = matches!(&cmd, Command::Stop);
