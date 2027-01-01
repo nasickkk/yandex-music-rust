@@ -1,0 +1,120 @@
+use playback_core::{Source, Wave};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Replacement {
+    pub original_track_id: String,
+    pub source_kind: String,
+    pub source_id: String,
+}
+
+impl Replacement {
+    pub fn source(&self) -> Result<Source, String> {
+        if self.original_track_id.trim().is_empty() {
+            return Err("Укажите ID оригинального трека".into());
+        }
+        match self.source_kind.as_str() {
+            "youtube" if self.source_id.len() == 11 &&
+                self.source_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+                Ok(Source::YouTube { video_id: self.source_id.clone() }),
+            "local" if Path::new(&self.source_id).is_absolute() =>
+                Ok(Source::Local { path: self.source_id.clone() }),
+            _ => Err("Некорректный источник или идентификатор".into()),
+        }
+    }
+}
+
+pub struct Store(Connection);
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        Self::init(Connection::open(path).map_err(err)?)
+    }
+
+    fn init(db: Connection) -> Result<Self, String> {
+        db.busy_timeout(std::time::Duration::from_secs(3)).map_err(err)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;
+        match version {
+            0 => db.execute_batch("BEGIN; CREATE TABLE IF NOT EXISTS replacement (
+                original_track_id TEXT PRIMARY KEY NOT NULL,
+                source_kind TEXT NOT NULL CHECK(source_kind IN ('youtube','local')),
+                source_id TEXT NOT NULL
+            ); PRAGMA user_version = 1; COMMIT;").map_err(err)?,
+            1 => {},
+            _ => return Err("База данных создана более новой версией приложения".into()),
+        }
+        Ok(Self(db))
+    }
+
+    pub fn save(&self, entry: &Replacement) -> Result<(), String> {
+        entry.source()?;
+        self.0.execute("INSERT INTO replacement (original_track_id, source_kind, source_id)
+            VALUES (?1, ?2, ?3) ON CONFLICT(original_track_id) DO UPDATE SET
+            source_kind = excluded.source_kind, source_id = excluded.source_id",
+            params![entry.original_track_id, entry.source_kind, entry.source_id]).map_err(err)?;
+        Ok(())
+    }
+
+    pub fn list(&self) -> Result<Vec<Replacement>, String> {
+        let mut stmt = self.0.prepare("SELECT original_track_id, source_kind, source_id
+            FROM replacement ORDER BY original_track_id").map_err(err)?;
+        let rows = stmt.query_map([], |r| Ok(Replacement {
+            original_track_id: r.get(0)?, source_kind: r.get(1)?, source_id: r.get(2)?,
+        })).map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
+    }
+
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        self.0.execute("DELETE FROM replacement WHERE original_track_id = ?1", [id]).map_err(err)?;
+        Ok(())
+    }
+
+    // Adapter for a newly created recommendation session. Playback availability is
+    // determined by the actual source adapter, not by the presence of a mapping.
+    #[allow(dead_code)]
+    pub fn load_into(&self, wave: &mut Wave) -> Result<(), String> {
+        for entry in self.list()? {
+            let source = entry.source()?;
+            wave.bind(entry.original_track_id, source);
+        }
+        Ok(())
+    }
+}
+
+fn err(e: rusqlite::Error) -> String { e.to_string() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use playback_core::Recommendation;
+    fn entry() -> Replacement {
+        Replacement { original_track_id: "42".into(), source_kind: "youtube".into(), source_id: "abcdefghijk".into() }
+    }
+    #[test]
+    fn mapping_crud_and_wave_adapter() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let mut e = entry();
+        store.save(&e).unwrap();
+        assert_eq!(store.list().unwrap(), vec![e.clone()]);
+        e.source_id = "12345678901".into();
+        store.save(&e).unwrap();
+        assert_eq!(store.list().unwrap(), vec![e.clone()]);
+        let mut wave = Wave::new("session".into());
+        store.load_into(&mut wave).unwrap();
+        wave.enqueue(Recommendation { session_id: "session".into(), batch_id: "batch".into(), track_id: "42".into() });
+        assert_eq!(wave.start_next(|_| true).unwrap().source, e.source().unwrap());
+        store.remove("42").unwrap();
+        assert!(store.list().unwrap().is_empty());
+    }
+    #[test]
+    fn invalid_youtube_id_is_rejected() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let mut e = entry();
+        e.source_id = "https://example.com".into();
+        assert!(store.save(&e).is_err());
+        assert!(store.list().unwrap().is_empty());
+    }
+}
