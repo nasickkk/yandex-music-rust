@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { YandexCatalog } from './YandexCatalog';
+import { Library, type LibraryTrack } from './Library';
 import { YoutubeFrame, type ExternalView, type ExternalReply } from './YoutubeFrame';
 
 type RemoteTrack = {id:string;title:string;artists:string};
@@ -17,8 +18,11 @@ const name = (path: string) => path.split(/[/\\]/).pop() || path;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 function App() {
-  const [page, setPage] = useState<'local' | 'versions' | 'yandex'>('local');
+  const [page, setPage] = useState<'local' | 'versions' | 'yandex' | 'library'>('local');
   const [files, setFiles] = useState<string[]>([]);
+  const [libraryVersion,setLibraryVersion] = useState(0);
+  function libraryChanged(){setLibraryVersion(v=>v+1);}
+  useEffect(()=>{let active=true;invoke<LibraryTrack[]>('library_list',{playlist:null}).then(rows=>{if(active)setFiles(rows.filter(t=>t.sourceKind==='local').map(t=>t.sourceId));}).catch(e=>{if(active)setError(message(e));});return()=>{active=false;};},[libraryVersion]);
   const [current, setCurrent] = useState<string>();
   const [remote, setRemote] = useState<RemoteTrack>();
   const [waveRun, setWaveRun] = useState<WaveRun>();
@@ -146,8 +150,13 @@ function App() {
     try {
       const result = await pick(true);
       const selected = typeof result === 'string' ? [result] : result || [];
-      setFiles(old => [...new Set([...old, ...selected])]);
-      if (!current && !remote && selected.length) await audioAction({type:'play',path:selected[0]});
+      if (!selected.length) return;
+      const ids=await invoke<number[]>('library_add',{tracks:selected.map(sourceId=>({sourceKind:'local',sourceId,title:'',artists:''}))});
+      const rows=await invoke<LibraryTrack[]>('library_list',{playlist:null});
+      setFiles(rows.filter(t=>t.sourceKind==='local').map(t=>t.sourceId));
+      libraryChanged();
+      const first=rows.find(t=>t.id===ids[0]);
+      if (!current && !remote && first) await audioAction({type:'play',path:first.sourceId});
     } catch (e) { setError(message(e)); }
   }
   function step(delta: number) {
@@ -185,6 +194,7 @@ function App() {
     <aside><div className="brand"><span className="logo">≈</span> Music<span className="accent">++</span></div>
       <p className="muted small">БИБЛИОТЕКА</p>
       <button className={page==='yandex'?'nav active':'nav'} onClick={()=>{setCatalogVisited(true);setPage('yandex');}}>Яндекс Музыка</button>
+      <button className={page==='library'?'nav active':'nav'} onClick={()=>setPage('library')}>Моя библиотека</button>
       <button className={page==='local'?'nav active':'nav'} onClick={()=>setPage('local')}>Локальная музыка</button>
       <button className={page==='versions'?'nav active':'nav'} onClick={()=>setPage('versions')}>Альтернативные версии</button>
       <div className="aside-note">0.1.0 · сборка разработки</div>
@@ -195,8 +205,8 @@ function App() {
       {feedbackError && <p className="muted" role="status">{feedbackError}</p>}
       {audioBusy && <p className="muted" role="status">Подготовка воспроизведения…</p>}
       {external && <YoutubeFrame<WaveNext> key={external.generation+':'+external.attempt} view={external} onTerminal={externalTerminal} onFailure={setError}/>}
-      {catalogVisited && <div hidden={page!=='yandex'}><YandexCatalog audioBusy={audioBusy || !!external} waveActive={!!waveRun || !!external} onWavePlay={playWave} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/></div>}
-      {page==='yandex' ? null : page==='local' ? <>
+      {catalogVisited && <div hidden={page!=='yandex'}><YandexCatalog onLibraryChanged={libraryChanged} audioBusy={audioBusy || !!external} waveActive={!!waveRun || !!external} onWavePlay={playWave} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/></div>}
+      {page==='yandex' ? null : page==='library' ? <Library version={libraryVersion} audioBusy={audioBusy || !!external} onImport={addFiles} onChanged={libraryChanged} onPlay={t=>{if(t.sourceKind==='local')play(t.sourceId);else void playRemote({id:t.sourceId,title:t.title,artists:t.artists});}}/> : page==='local' ? <>
         <header><span className="eyebrow">ВАША МУЗЫКА</span><h1>Локальная коллекция</h1><p>Выберите аудиофайлы и слушайте их в этом окне.</p><button className="primary" onClick={addFiles}>Добавить файлы</button></header>
         <section><h2>Очередь <small>{files.length}</small></h2>
           {files.length===0 ? <p className="empty">В очереди пока нет файлов.</p> : files.map((path,i)=><button key={path} className={'track '+(path===current?'selected':'')} onClick={()=>play(path)}><span className="muted">{String(i+1).padStart(2,'0')}</span><span>{name(path)}</span><span className="muted">{path===current?'Выбран':'Локальный'}</span></button>)}
