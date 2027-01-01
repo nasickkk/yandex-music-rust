@@ -44,7 +44,7 @@ impl Store {
                 source_kind TEXT NOT NULL CHECK(source_kind IN ('youtube','local')),
                 source_id TEXT NOT NULL
             ); PRAGMA user_version = 1; COMMIT;").map_err(err)?,
-            1 | 2 | 3 => {},
+            1 | 2 | 3 | 4 => {},
             _ => return Err("База данных создана более новой версией приложения".into()),
         }
         if version < 2 {
@@ -78,6 +78,20 @@ impl Store {
                 );
                 INSERT INTO queue_settings VALUES(1,NULL,'off');
                 PRAGMA user_version=3; COMMIT;").map_err(err)?;
+        }
+        if version < 4 {
+            db.execute_batch("BEGIN;
+                CREATE TABLE sound_settings (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                    band0 INTEGER NOT NULL CHECK(band0 BETWEEN -12 AND 12),
+                    band1 INTEGER NOT NULL CHECK(band1 BETWEEN -12 AND 12),
+                    band2 INTEGER NOT NULL CHECK(band2 BETWEEN -12 AND 12),
+                    band3 INTEGER NOT NULL CHECK(band3 BETWEEN -12 AND 12),
+                    band4 INTEGER NOT NULL CHECK(band4 BETWEEN -12 AND 12)
+                );
+                INSERT INTO sound_settings VALUES(1,0,0,0,0,0,0);
+                PRAGMA user_version=4; COMMIT;").map_err(err)?;
         }
         Ok(Self(db))
     }
