@@ -175,28 +175,35 @@
   width: 91px;
 }
 .mini .now {
-  position: relative;
-  width: fit-content;
-  max-width: 57%;
+  max-width: 51%;
+  gap: clamp(10px, 3vw, 15px);
+}
+.mini .track-info {
+  flex: none;
 }
 .mini .track-info .cover {
   --size: clamp(60px, 28vh, 84px);
 }
 .mini .meta {
-  padding-bottom: 4px;
-  gap: 7px;
+  gap: 0;
+  padding-top: 5px;
 }
 .mini .meta strong {
   font-size: clamp(17px, 4.4vw, 24px);
 }
+.mini-artist {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  height: 32px;
+  align-items: center;
+}
 .mini .meta span {
   font-size: 14px;
-  max-width: calc(100% - 33px);
 }
-.mini .now > .icon {
-  position: absolute;
-  bottom: 1px;
-  right: 0;
+.mini-artist .icon {
+  width: 29px;
+  height: 29px;
 }
 .mini .timeline {
   color: #d4d7ed;

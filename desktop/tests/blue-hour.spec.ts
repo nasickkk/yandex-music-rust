@@ -49,6 +49,13 @@ test('wave, controls, library, navigation and window sizes', async ({ page }) =>
   await shot(page, 'mini');
   await size(420, 220);
   await shot(page, 'mini-small');
+  await click('Убрать из избранного Яндекса · После дождя');
+  await expect(button(page, 'Добавить в избранное Яндекса · После дождя')).toBeVisible();
+  await click('Добавить в избранное Яндекса · После дождя');
+  await click('Действия с текущим треком');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await click('Пауза');
   await click('Воспроизвести');
   await click('Развернуть');

@@ -159,6 +159,8 @@ export function Player() {
             ? 'На устройстве'
             : 'Яндекс Музыка'
           : p.selected?.artists || 'Выберите трек');
+  const favorite = current && !external && <Like track={current} />;
+  const mini = compact && !external;
   const now = (
     <div className="now">
       <button
@@ -174,12 +176,22 @@ export function Player() {
         }}
       >
         <TrackCover url={p.cover} track={!p.mediaTitle ? p.selected : undefined} />
-        <Meta title={title} artist={detail} />
+        {!mini && <Meta title={title} artist={detail} />}
       </button>
-      {current && !external && <Like track={current} />}
+      {mini ? (
+        <div className="meta">
+          <strong title={title}>{title}</strong>
+          <div className="mini-artist">
+            <span title={detail}>{detail}</span>
+            {favorite}
+          </div>
+        </div>
+      ) : (
+        favorite
+      )}
     </div>
   );
-  if (compact && !external)
+  if (mini)
     return (
       <footer className="mini">
         <div className="mini-head">
