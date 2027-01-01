@@ -7,6 +7,7 @@ use tauri::State;
 pub struct Controller {
     engine: Option<Engine>,
     attempt: u64,
+    remote: bool,
 }
 pub type AudioState = Arc<Mutex<Controller>>;
 
@@ -45,6 +46,20 @@ impl From<Snapshot> for AudioStatus {
 }
 
 impl Controller {
+    pub(crate) fn play_memory(&mut self, bytes: Vec<u8>) -> Result<AudioStatus, String> {
+        if self.engine.is_none() { self.engine = Some(Engine::spawn()?); }
+        self.attempt = self.attempt.checked_add(1).ok_or("Слишком много попыток")?;
+        let result = self.engine.as_ref().ok_or("Аудиодвижок недоступен")?
+            .request(Command::PlayMemory { attempt: self.attempt, bytes })?;
+        self.remote = true;
+        Ok(result.into())
+    }
+
+    pub(crate) fn stop_remote(&mut self) -> Result<(), String> {
+        if self.remote { self.execute(Action::Stop)?; }
+        Ok(())
+    }
+
     fn execute(&mut self, action: Action) -> Result<AudioStatus, String> {
         let cmd = match action {
             Action::Play { path } => {
@@ -73,8 +88,12 @@ impl Controller {
             }
             Action::Volume { value } => Command::Volume(value),
         };
+        let local = matches!(&cmd, Command::Play { .. });
+        let stop = matches!(&cmd, Command::Stop);
         let engine = self.engine.as_ref().ok_or("Сначала выберите трек")?;
-        engine.request(cmd).map(Into::into)
+        let result = engine.request(cmd)?;
+        if local || stop { self.remote = false; }
+        Ok(result.into())
     }
 }
 
