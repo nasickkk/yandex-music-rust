@@ -8,6 +8,7 @@ pub struct Controller {
     engine: Option<Engine>,
     attempt: u64,
     remote: bool,
+    intent_revision: u64,
 }
 pub type AudioState = Arc<Mutex<Controller>>;
 
@@ -23,8 +24,8 @@ pub enum Action {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioStatus {
-    attempt: u64,
-    phase: &'static str,
+    pub(crate) attempt: u64,
+    pub(crate) phase: &'static str,
     position: f64,
     duration: Option<f64>,
     volume: f32,
@@ -46,6 +47,15 @@ impl From<Snapshot> for AudioStatus {
 }
 
 impl Controller {
+    pub(crate) fn intent_revision(&self) -> u64 { self.intent_revision }
+
+    pub(crate) fn play_wave_local(&mut self, path: String) -> Result<AudioStatus, String> {
+        let status = self.execute(Action::Play { path })?;
+        // A local alternative still belongs to the account's radio session.
+        self.remote = true;
+        Ok(status)
+    }
+
     pub(crate) fn play_memory(&mut self, bytes: Vec<u8>) -> Result<AudioStatus, String> {
         if self.engine.is_none() { self.engine = Some(Engine::spawn()?); }
         self.attempt = self.attempt.checked_add(1).ok_or("Слишком много попыток")?;
@@ -60,7 +70,7 @@ impl Controller {
         Ok(())
     }
 
-    fn execute(&mut self, action: Action) -> Result<AudioStatus, String> {
+    pub(crate) fn execute(&mut self, action: Action) -> Result<AudioStatus, String> {
         let cmd = match action {
             Action::Play { path } => {
                 let path = PathBuf::from(path);
@@ -101,7 +111,12 @@ impl Controller {
 pub async fn audio_command(action: Action, state: State<'_, AudioState>) -> Result<AudioStatus, String> {
     let controller = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        controller.lock().map_err(|e| e.to_string())?.execute(action)
+        let mut controller = controller.lock().map_err(|e| e.to_string())?;
+        if matches!(&action, Action::Play { .. } | Action::Stop) {
+            controller.intent_revision = controller.intent_revision.checked_add(1)
+                .ok_or("Слишком много команд воспроизведения")?;
+        }
+        controller.execute(action)
     }).await.map_err(|e| e.to_string())?
 }
 
