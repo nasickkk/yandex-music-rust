@@ -21,6 +21,8 @@ jobs:
       - run: npm install
       - run: npm run tauri icon -- app-icon.svg
       - run: npm run build
+      - run: node --test youtube-player/bridge.test.mjs
+      - run: node --check youtube-player/player.mjs
       - run: cargo +stable test --manifest-path ../Cargo.toml
       - run: cargo +stable test --manifest-path ../crates/native-audio/Cargo.toml
       - run: cargo +stable test --manifest-path src-tauri/Cargo.toml
