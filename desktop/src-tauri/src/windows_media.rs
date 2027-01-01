@@ -20,7 +20,7 @@ mod platform {
     pub fn init(window:&WebviewWindow)->Result<(),String>{
         let hwnd=window.hwnd().map_err(|e|e.to_string())?;
         let mut controls=MediaControls::new(PlatformConfig{
-            dbus_name:"ymusicplusplus",display_name:"Yandex Music++",hwnd:Some(hwnd.0 as *mut std::ffi::c_void)
+            dbus_name:"ymusicplusplus",display_name:"NOCTURN",hwnd:Some(hwnd.0 as *mut std::ffi::c_void)
         }).map_err(|e|format!("{e:?}"))?;
         let target=window.clone();
         controls.attach(move|event|{
