@@ -9,7 +9,7 @@ type Page = {tracks: Track[]; page: number; lastPage: number};
 const msg = (e: unknown) => e instanceof Error ? e.message : String(e);
 const duration = (ms: number | null) => ms===null?'—':Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
 
-export function YandexCatalog({onReplace}:{onReplace:(id:string)=>void}) {
+export function YandexCatalog({onReplace,onPlay,audioBusy}:{onReplace:(id:string)=>void;onPlay:(track:Track)=>Promise<void>;audioBusy:boolean}) {
   const [profile,setProfile] = useState<Profile|null>(null);
   const [busy,setBusy] = useState(true);
   const [error,setError] = useState('');
@@ -84,13 +84,13 @@ export function YandexCatalog({onReplace}:{onReplace:(id:string)=>void}) {
       </> : <form className="form" onSubmit={login}>
         <label>OAuth-токен<input ref={secret} type="password" autoComplete="off" spellCheck={false} required disabled={busy}/></label>
         <p className="muted small">Только токен, полученный законным способом для собственного аккаунта. Пароль Яндекса не нужен. Токен сохраняется в хранилище учётных данных Windows. Вход через браузер ещё не реализован.</p>
-        <button className="primary" disabled={busy}>Подключить аккаунт</button>
+        <button className="primary" disabled={busy || audioBusy}>Подключить аккаунт</button>
       </form>}
-      <button disabled={busy} onClick={logout}>Удалить сохранённую авторизацию</button>
+      <button disabled={busy || audioBusy} onClick={logout}>Удалить сохранённую авторизацию</button>
     </section>
     {profile && <section>
       <h2>Моя волна</h2>
-      <p className="muted">Рекомендации из оригинальной радиосессии Яндекса. Пока доступен просмотр, без воспроизведения и отправки истории прослушивания.</p>
+      <p className="muted">Рекомендации из оригинальной радиосессии Яндекса. Можно запустить отдельный доступный трек; автоматическое продолжение волны и отправка истории прослушивания пока не подключены.</p>
       <div className="catalog-pages">
         <button className="primary" disabled={busy} onClick={()=>wave(true)}>{radio?'Новая сессия':'Получить рекомендации'}</button>
         <button disabled={busy || !radio} onClick={()=>wave(false)}>Следующая порция</button>
@@ -101,10 +101,10 @@ export function YandexCatalog({onReplace}:{onReplace:(id:string)=>void}) {
         {radio.tracks.map(t=><div className="entry" key={t.id}>
           <div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div>
           <button disabled={busy} onClick={()=>checkAccess(t.id)}>Проверить доступ</button>
-          <button disabled={busy} onClick={()=>onReplace(t.id)}>Привязать версию</button>
+          <div className="catalog-actions"><button disabled={busy || audioBusy} onClick={()=>void onPlay(t)}>Слушать</button><button disabled={busy || audioBusy} onClick={()=>onReplace(t.id)}>Привязать версию</button></div>
         </div>)}
       </>}
-      {access && <p role="status">Трек {access.id}: {access.status.access==='preview'?'доступно только превью ('+duration(access.status.previewMs)+')':access.status.access==='unavailable'?'недоступен':access.status.streamReady?'полный незашифрованный поток доступен':'полный доступ, но подходящий поток не найден'}. Воспроизведение ещё не подключено.</p>}
+      {access && <p role="status">Трек {access.id}: {access.status.access==='preview'?'доступно только превью ('+duration(access.status.previewMs)+')':access.status.access==='unavailable'?'недоступен':access.status.streamReady?'полный незашифрованный поток доступен':'полный доступ, но подходящий поток не найден'}. </p>}
     </section>}
     {profile && <section>
       <h2>Поиск треков</h2>
@@ -116,12 +116,12 @@ export function YandexCatalog({onReplace}:{onReplace:(id:string)=>void}) {
         {result.tracks.length===0 && <p className="empty">На этой странице нет треков.</p>}
         {result.tracks.map((t,i)=><div className="entry" key={t.id+':'+i}>
           <div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div>
-          <span className="muted">ID: {t.id}</span><button disabled={busy} onClick={()=>onReplace(t.id)}>Привязать версию</button>
+          <span className="muted">ID: {t.id}</span><div className="catalog-actions"><button disabled={busy || audioBusy} onClick={()=>void onPlay(t)}>Слушать</button><button disabled={busy || audioBusy} onClick={()=>onReplace(t.id)}>Привязать версию</button></div>
         </div>)}
         <div className="catalog-pages"><button disabled={busy || result.page===0} onClick={()=>search(searched,result.page-1)}>Назад</button>
           <button disabled={busy || result.page>=result.lastPage} onClick={()=>search(searched,result.page+1)}>Далее</button></div>
       </>}
-      <p className="muted small">Воспроизведение каталога пока не подключено.</p>
+      <p className="muted small">Воспроизведение доступно только для полного незашифрованного потока.</p>
     </section>}
     {busy && <p className="muted" role="status">Выполняется запрос…</p>}
   </>;
