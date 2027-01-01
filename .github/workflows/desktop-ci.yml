@@ -4,6 +4,9 @@ on:
     branches: [develop, main, 'feature/**', 'integration/**']
     paths: ['desktop/**', 'crates/**', '.github/workflows/desktop-ci.yml']
   pull_request:
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
