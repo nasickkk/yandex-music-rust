@@ -28,6 +28,8 @@ pub struct AudioStatus {
     pub(crate) attempt: u64,
     pub(crate) phase: &'static str,
     position: f64,
+    #[serde(skip)]
+    pub(crate) played: Duration,
     duration: Option<f64>,
     volume: f32,
 }
@@ -41,6 +43,7 @@ impl From<Snapshot> for AudioStatus {
                 Phase::Paused => "paused", Phase::Ended => "ended",
             },
             position: s.position.as_secs_f64(),
+            played: s.played,
             duration: s.duration.map(|d| d.as_secs_f64()),
             volume: s.volume,
         }
@@ -100,7 +103,7 @@ impl Controller {
             }
             Action::Status | Action::Stop if self.engine.is_none() => {
                 return Ok(AudioStatus { attempt: 0, phase: "idle",
-                    position: 0.0, duration: None, volume: 1.0 });
+                    position: 0.0, played: Duration::ZERO, duration: None, volume: 1.0 });
             }
             Action::Status => Command::Status,
             Action::Pause => Command::Pause,
