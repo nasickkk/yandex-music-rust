@@ -720,6 +720,15 @@ pub async fn yandex_cover(track_id:String,state:State<'_,YandexState>)->Result<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_url_is_restricted_to_https_cdn(){
+        let good=safe_cover("avatars.yandex.net/get-music-content/123/abc/%%").unwrap();
+        assert!(good.starts_with("https://avatars.yandex.net/"));
+        assert!(good.ends_with("200x200"));
+        assert!(safe_cover("evil.example/get-music-content/123/abc/%%").is_none());
+        assert!(safe_cover("avatars.yandex.net.evil.example/get-music-content/123/abc/%%").is_none());
+    }
     #[test]
     fn auto_advance_requires_matching_completed_attempt() {
         assert_eq!(finish_reason(Some(7), Some(7), 7, "ended", false).unwrap(), Some(EndReason::Finished));
