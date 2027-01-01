@@ -10,6 +10,7 @@ impl From<SoundSettings> for EqConfig {
     fn from(s:SoundSettings)->Self{Self{enabled:s.enabled,gains:s.gains}}
 }
 impl Store{
+    pub(crate) fn volume_read(&self)->Result<f32,String>{self.0.query_row("SELECT volume FROM sound_settings WHERE singleton=1",[],|r|r.get(0)).map_err(|e|e.to_string())}
     pub(crate) fn sound_read(&self)->Result<SoundSettings,String>{
         let s=self.0.query_row("SELECT enabled,band0,band1,band2,band3,band4 FROM sound_settings WHERE singleton=1",[],|r|
             Ok(SoundSettings{enabled:r.get(0)?,gains:[r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?]})).map_err(|e|e.to_string())?;
@@ -35,6 +36,22 @@ pub fn sound_save(settings:SoundSettings,db:State<'_,Mutex<Store>>,audio:State<'
     db.sound_write(settings)?;
     controller.set_eq(config)?;
     Ok(settings)
+}
+#[tauri::command]
+pub async fn sound_volume(value:f32,app:tauri::AppHandle)->Result<crate::audio::AudioStatus,String>{
+    use tauri::Manager;
+    if !value.is_finite() || !(0.0..=1.0).contains(&value){return Err("Некорректная громкость".into());}
+    tauri::async_runtime::spawn_blocking(move||{
+        let db=app.state::<Mutex<Store>>();
+        let audio=app.state::<AudioState>();
+        let db=db.lock().map_err(|_|"Ошибка базы данных")?;
+        let mut controller=audio.lock().map_err(|_|"Ошибка аудиодвижка")?;
+        let tx=db.0.unchecked_transaction().map_err(|e|e.to_string())?;
+        tx.execute("UPDATE sound_settings SET volume=?1 WHERE singleton=1",[value]).map_err(|e|e.to_string())?;
+        let status=controller.set_volume(value)?;
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(status)
+    }).await.map_err(|_|"Ошибка сохранения громкости".to_string())?
 }
 #[cfg(test)]
 mod tests{
