@@ -2,6 +2,8 @@
 
 mod store;
 mod library;
+mod scanner;
+mod queue;
 mod audio;
 mod yandex;
 mod feedback;
@@ -40,7 +42,7 @@ fn main() {
             app.manage(yandex::YandexState::default());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_replacements, save_replacement, remove_replacement, audio::audio_command, yandex::yandex_login, yandex::yandex_profile, yandex::yandex_logout, yandex::yandex_search, yandex::yandex_wave_start, yandex::yandex_wave_more, yandex::yandex_playback_check, yandex::yandex_play_track, yandex::yandex_wave_next, youtube::youtube_check, yandex::yandex_wave_external_event, yandex::yandex_wave_observe, library::library_add, library::library_list, library::library_favorite, library::library_remove, library::library_playlists, library::library_create_playlist, library::library_rename_playlist, library::library_delete_playlist, library::library_playlist_add, library::library_playlist_remove, yandex::yandex_liked_page, yandex::yandex_set_like, yandex::yandex_own_playlists, yandex::yandex_playlist_tracks])
+        .invoke_handler(tauri::generate_handler![list_replacements, save_replacement, remove_replacement, audio::audio_command, yandex::yandex_login, yandex::yandex_profile, yandex::yandex_logout, yandex::yandex_search, yandex::yandex_wave_start, yandex::yandex_wave_more, yandex::yandex_playback_check, yandex::yandex_play_track, yandex::yandex_wave_next, youtube::youtube_check, yandex::yandex_wave_external_event, yandex::yandex_wave_observe, library::library_add, library::library_list, library::library_favorite, library::library_remove, library::library_playlists, library::library_create_playlist, library::library_rename_playlist, library::library_delete_playlist, library::library_playlist_add, library::library_playlist_remove, yandex::yandex_liked_page, yandex::yandex_set_like, yandex::yandex_own_playlists, yandex::yandex_playlist_tracks, scanner::library_scan_folder, queue::queue_read, queue::queue_replace, queue::queue_select, queue::queue_repeat])
         .run(tauri::generate_context!())
         .expect("Не удалось запустить Yandex Music++");
 }
