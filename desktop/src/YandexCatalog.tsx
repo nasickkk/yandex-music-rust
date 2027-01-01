@@ -3,6 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 
 type Profile = {displayName: string | null; login: string | null; hasPlus: boolean; serviceAvailable: boolean};
 type Track = {id: string; title: string; artists: string; albumTitle: string | null; durationMs: number | null};
+type RadioPage = {generation:number;batchId:string;tracks:Track[]};
+type AccessStatus = {access:'full'|'preview'|'unavailable';previewMs:number|null;streamReady:boolean};
 type Page = {tracks: Track[]; page: number; lastPage: number};
 const msg = (e: unknown) => e instanceof Error ? e.message : String(e);
 const duration = (ms: number | null) => ms===null?'—':Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
@@ -14,6 +16,8 @@ export function YandexCatalog({onReplace}:{onReplace:(id:string)=>void}) {
   const [query,setQuery] = useState('');
   const [searched,setSearched] = useState('');
   const [result,setResult] = useState<Page|null>(null);
+  const [radio,setRadio] = useState<RadioPage|null>(null);
+  const [access,setAccess] = useState<{id:string;status:AccessStatus}|null>(null);
   const secret = useRef<HTMLInputElement>(null);
   const lock = useRef(true);
   useEffect(()=>{
@@ -36,12 +40,12 @@ export function YandexCatalog({onReplace}:{onReplace:(id:string)=>void}) {
     secret.current.value='';
     await run(async()=>{
       setProfile(await invoke<Profile>('yandex_login',{token}));
-      setResult(null);setSearched('');
+      setResult(null);setSearched('');setRadio(null);setAccess(null);
     });
   }
   function logout(){
     void run(async()=>{
-      await invoke('yandex_logout');setProfile(null);setResult(null);setSearched('');
+      await invoke('yandex_logout');setProfile(null);setResult(null);setSearched('');setRadio(null);setAccess(null);
     });
   }
   function search(text:string,page:number){
@@ -50,6 +54,21 @@ export function YandexCatalog({onReplace}:{onReplace:(id:string)=>void}) {
     void run(async()=>{
       const data=await invoke<Page>('yandex_search',{query:q,page});
       setSearched(q);setResult(data);
+    });
+  }
+  function wave(start:boolean){
+    void run(async()=>{
+      if (!start && !radio) return;
+      const data=await invoke<RadioPage>(start?'yandex_wave_start':'yandex_wave_more',
+        start?{}:{generation:radio!.generation});
+      setRadio(data);setAccess(null);
+    });
+  }
+  function checkAccess(id:string){
+    void run(async()=>{
+      setAccess(null);
+      const status=await invoke<AccessStatus>('yandex_playback_check',{trackId:id});
+      setAccess({id,status});
     });
   }
   return <>
@@ -69,6 +88,24 @@ export function YandexCatalog({onReplace}:{onReplace:(id:string)=>void}) {
       </form>}
       <button disabled={busy} onClick={logout}>Удалить сохранённую авторизацию</button>
     </section>
+    {profile && <section>
+      <h2>Моя волна</h2>
+      <p className="muted">Рекомендации из оригинальной радиосессии Яндекса. Пока доступен просмотр, без воспроизведения и отправки истории прослушивания.</p>
+      <div className="catalog-pages">
+        <button className="primary" disabled={busy} onClick={()=>wave(true)}>{radio?'Новая сессия':'Получить рекомендации'}</button>
+        <button disabled={busy || !radio} onClick={()=>wave(false)}>Следующая порция</button>
+      </div>
+      {radio && <>
+        <p className="muted small">Треков в порции: {radio.tracks.length}</p>
+        {radio.tracks.length===0 && <p className="empty">Новых треков нет. Можно запросить следующую порцию.</p>}
+        {radio.tracks.map(t=><div className="entry" key={t.id}>
+          <div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div>
+          <button disabled={busy} onClick={()=>checkAccess(t.id)}>Проверить доступ</button>
+          <button disabled={busy} onClick={()=>onReplace(t.id)}>Привязать версию</button>
+        </div>)}
+      </>}
+      {access && <p role="status">Трек {access.id}: {access.status.access==='preview'?'доступно только превью ('+duration(access.status.previewMs)+')':access.status.access==='unavailable'?'недоступен':access.status.streamReady?'полный незашифрованный поток доступен':'полный доступ, но подходящий поток не найден'}. Воспроизведение ещё не подключено.</p>}
+    </section>}
     {profile && <section>
       <h2>Поиск треков</h2>
       <form className="form" onSubmit={e=>{e.preventDefault();search(query,0);}}>
