@@ -2,6 +2,7 @@
 
 mod store;
 mod audio;
+mod yandex;
 use std::sync::Mutex;
 use store::{Replacement, Store};
 use tauri::{Manager, State};
@@ -32,9 +33,10 @@ fn main() {
             let db = Store::open(&dir.join("library.sqlite3")).map_err(std::io::Error::other)?;
             app.manage(Mutex::new(db));
             app.manage(audio::AudioState::default());
+            app.manage(yandex::YandexState::default());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_replacements, save_replacement, remove_replacement, audio::audio_command])
+        .invoke_handler(tauri::generate_handler![list_replacements, save_replacement, remove_replacement, audio::audio_command, yandex::yandex_login, yandex::yandex_profile, yandex::yandex_logout, yandex::yandex_search])
         .run(tauri::generate_context!())
         .expect("Не удалось запустить Yandex Music++");
 }
