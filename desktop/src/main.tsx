@@ -38,6 +38,9 @@ function App() {
   const polling = useRef(false);
   const revision = useRef(0);
   const handledEnd = useRef(0);
+  const feedbackObserved = useRef('');
+  const feedbackPending = useRef(false);
+  const [feedbackError,setFeedbackError] = useState('');
 
   async function audioAction(action: AudioAction) {
     if (control.current || external) return;
@@ -73,6 +76,7 @@ function App() {
     if(result.source==='youtube')setWaveRun(undefined);
     else setWaveRun({generation:result.generation,attempt:result.audio.attempt,source:result.source});
     setWaveNotice(result.notice || '');
+    setFeedbackError('');
   }
   function externalTerminal(reply:ExternalReply<WaveNext>,halt:boolean) {
     const generation=external?.generation;
@@ -106,6 +110,17 @@ function App() {
         setAudio(result);
         if (waveRun && (result.attempt !== waveRun.attempt || result.phase === 'idle')) {
           setWaveRun(undefined);setWaveNotice('');return;
+        }
+        if (waveRun?.source === 'yandex' && result.attempt === waveRun.attempt &&
+            result.phase === 'playing' && result.position > 0) {
+          const key=waveRun.generation+':'+waveRun.attempt;
+          if (!feedbackPending.current && feedbackObserved.current !== key) {
+            feedbackPending.current=true;
+            void invoke<boolean>('yandex_wave_observe',{generation:waveRun.generation,expectedAttempt:waveRun.attempt})
+              .then(done=>{if(done)feedbackObserved.current=key;})
+              .catch(()=>{feedbackObserved.current=key;if(!cancelled && before===revision.current)setFeedbackError('Обратная связь Яндексу не подтверждена.');})
+              .finally(()=>{feedbackPending.current=false;});
+          }
         }
         if (result.phase === 'ended' && result.attempt !== handledEnd.current) {
           handledEnd.current = result.attempt;
@@ -177,6 +192,7 @@ function App() {
     <main>
       {error && <div className="error" role="alert">{error} <button onClick={()=>setError('')}>Закрыть</button></div>}
       {waveNotice && <p className="muted" role="status">{waveNotice}</p>}
+      {feedbackError && <p className="muted" role="status">{feedbackError}</p>}
       {audioBusy && <p className="muted" role="status">Подготовка воспроизведения…</p>}
       {external && <YoutubeFrame<WaveNext> key={external.generation+':'+external.attempt} view={external} onTerminal={externalTerminal} onFailure={setError}/>}
       {catalogVisited && <div hidden={page!=='yandex'}><YandexCatalog audioBusy={audioBusy || !!external} waveActive={!!waveRun || !!external} onWavePlay={playWave} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/></div>}
