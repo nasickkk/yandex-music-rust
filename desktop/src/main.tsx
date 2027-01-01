@@ -27,6 +27,7 @@ function App() {
   const [track, setTrack] = useState('');
   const [kind, setKind] = useState<Replacement['sourceKind']>('youtube');
   const [source, setSource] = useState('');
+  const [youtubeCheck, setYoutubeCheck] = useState<{id:string;eligible:boolean;reason:string}>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [audio, setAudio] = useState<AudioStatus>({attempt:0,phase:'idle',position:0,duration:null,volume:1});
@@ -128,6 +129,15 @@ function App() {
     if (current === path && audio.phase === 'paused') void audioAction({type:'resume'});
     else void audioAction({type:'play',path});
   }
+  async function checkYoutube() {
+    const id=source.trim();
+    setBusy(true);setError('');setYoutubeCheck(undefined);
+    try {
+      const result=await invoke<{eligible:boolean;reason:string}>('youtube_check',{videoId:id});
+      setYoutubeCheck({id,...result});
+    } catch (e) {setError(message(e));}
+    finally {setBusy(false);}
+  }
   async function save(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setError('');
     try {
@@ -161,10 +171,12 @@ function App() {
           {files.length===0 ? <p className="empty">В очереди пока нет файлов.</p> : files.map((path,i)=><button key={path} className={'track '+(path===current?'selected':'')} onClick={()=>play(path)}><span className="muted">{String(i+1).padStart(2,'0')}</span><span>{name(path)}</span><span className="muted">{path===current?'Выбран':'Локальный'}</span></button>)}
         </section>
       </> : <>
-        <header><span className="eyebrow">TRACK REPLACEMENT</span><h1>Альтернативные версии</h1><p>Сохраните соответствие оригинального ID Яндекса и альтернативного источника. Локальные версии применяются при следующей рекомендации. YouTube пока возвращает управление оригинальному источнику.</p></header>
+        <header><span className="eyebrow">TRACK REPLACEMENT</span><h1>Альтернативные версии</h1><p>Сохраните соответствие оригинального ID Яндекса и альтернативного источника. Локальные версии применяются при следующей рекомендации. Для YouTube доступна проверка возможности встраивания. До подключения изолированного плеера волна использует оригинал.</p></header>
         <form onSubmit={save} className="form"><label>ID трека Яндекса<input required value={track} onChange={e=>setTrack(e.target.value)} placeholder="ID трека"/></label>
           <label>Источник<select value={kind} onChange={e=>{setKind(e.target.value as Replacement['sourceKind']);setSource('');}}><option value="youtube">YouTube — ID видео</option><option value="local">Локальный файл</option></select></label>
-          {kind==='youtube' ? <label>ID видео (11 символов)<input required value={source} onChange={e=>setSource(e.target.value)} maxLength={11}/></label> : <div><button type="button" onClick={async()=>{try{const p=await pick(false);if(typeof p==='string')setSource(p);}catch(e){setError(message(e));}}}>Выбрать файл</button> <span className="muted">{source?name(source):'Не выбран'}</span></div>}
+          {kind==='youtube' ? <><label>ID видео (11 символов)<input required value={source} onChange={e=>{setSource(e.target.value);setYoutubeCheck(undefined);}} maxLength={11}/></label>
+          <button type="button" disabled={busy || !/^[A-Za-z0-9_-]{11}$/.test(source.trim())} onClick={()=>void checkYoutube()}>Проверить видео через YouTube Data API</button>
+          {youtubeCheck?.id===source.trim() && <p className="muted" role="status">{youtubeCheck.eligible?'Встраивание разрешено по метаданным; работа плеера ещё не проверена.':({video_unavailable:'Видео недоступно.',embedding_not_allowed:'Встраивание запрещено.',made_for_kids_not_supported:'Детские видео пока не поддерживаются.',made_for_kids_unknown:'Статус видео не подтверждён.'} as Record<string,string>)[youtubeCheck.reason] || 'Видео не прошло проверку.'}</p>}</> : <div><button type="button" onClick={async()=>{try{const p=await pick(false);if(typeof p==='string')setSource(p);}catch(e){setError(message(e));}}}>Выбрать файл</button> <span className="muted">{source?name(source):'Не выбран'}</span></div>}
           <button className="primary" disabled={busy || !track.trim() || !source.trim()}>Сохранить привязку</button>
         </form>
         <section><h2>Сохранённые привязки <small>{entries.length}</small></h2>{entries.length===0 && <p className="empty">Привязок нет.</p>}
