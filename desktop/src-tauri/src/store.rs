@@ -44,7 +44,7 @@ impl Store {
                 source_kind TEXT NOT NULL CHECK(source_kind IN ('youtube','local')),
                 source_id TEXT NOT NULL
             ); PRAGMA user_version = 1; COMMIT;").map_err(err)?,
-            1 | 2 => {},
+            1 | 2 | 3 => {},
             _ => return Err("База данных создана более новой версией приложения".into()),
         }
         if version < 2 {
@@ -64,6 +64,20 @@ impl Store {
                     PRIMARY KEY(playlist_id, track_id), UNIQUE(playlist_id, position)
                 );
                 PRAGMA user_version = 2; COMMIT;").map_err(err)?;
+        }
+        if version < 3 {
+            db.execute_batch("BEGIN;
+                CREATE TABLE playback_queue (
+                    position INTEGER PRIMARY KEY CHECK(position >= 0),
+                    track_id INTEGER NOT NULL UNIQUE REFERENCES library_track(id) ON DELETE CASCADE
+                );
+                CREATE TABLE queue_settings (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    selected_id INTEGER REFERENCES library_track(id) ON DELETE SET NULL,
+                    repeat_mode TEXT NOT NULL CHECK(repeat_mode IN ('off','all','one'))
+                );
+                INSERT INTO queue_settings VALUES(1,NULL,'off');
+                PRAGMA user_version=3; COMMIT;").map_err(err)?;
         }
         Ok(Self(db))
     }
