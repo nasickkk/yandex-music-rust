@@ -7,7 +7,8 @@ use tauri::State;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryTrack {
-    id: i64, source_kind: String, source_id: String, title: String, artists: String, favorite: bool,
+    pub(crate) id: i64, pub(crate) source_kind: String, pub(crate) source_id: String,
+    pub(crate) title: String, pub(crate) artists: String, pub(crate) favorite: bool,
 }
 #[derive(Serialize)]
 pub struct Playlist {
@@ -16,7 +17,7 @@ pub struct Playlist {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewTrack {
-    source_kind: String, source_id: String, title: String, artists: String,
+    pub(crate) source_kind: String, pub(crate) source_id: String, pub(crate) title: String, pub(crate) artists: String,
 }
 fn err(e: rusqlite::Error) -> String { e.to_string() }
 fn valid_id(id: &str) -> bool {
@@ -25,7 +26,7 @@ fn valid_id(id: &str) -> bool {
 fn clean(value: &str, max: usize) -> String { value.trim().chars().take(max).collect() }
 
 impl NewTrack {
-    fn normalize(mut self) -> Result<Self,String> {
+    pub(crate) fn normalize(mut self) -> Result<Self,String> {
         match self.source_kind.as_str() {
             "local" => {
                 let p=Path::new(&self.source_id);
@@ -57,7 +58,7 @@ impl NewTrack {
 }
 
 impl Store {
-    fn library_add(&self, t: &NewTrack) -> Result<i64,String> {
+    pub(crate) fn library_add(&self, t: &NewTrack) -> Result<i64,String> {
         self.0.execute("INSERT INTO library_track(source_kind,source_id,title,artists) VALUES(?1,?2,?3,?4)
             ON CONFLICT(source_kind,source_id) DO UPDATE SET title=excluded.title,artists=excluded.artists",
             params![t.source_kind,t.source_id,t.title,t.artists]).map_err(err)?;
