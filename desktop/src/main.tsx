@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
+import { YandexCatalog } from './YandexCatalog';
 
 type Replacement = { originalTrackId: string; sourceKind: 'youtube' | 'local'; sourceId: string };
 type AudioStatus = {attempt: number; phase: 'idle' | 'playing' | 'paused' | 'ended'; position: number; duration: number | null; volume: number};
@@ -12,7 +13,7 @@ const name = (path: string) => path.split(/[/\\]/).pop() || path;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 function App() {
-  const [page, setPage] = useState<'local' | 'versions'>('local');
+  const [page, setPage] = useState<'local' | 'versions' | 'yandex'>('local');
   const [files, setFiles] = useState<string[]>([]);
   const [current, setCurrent] = useState<string>();
   const [entries, setEntries] = useState<Replacement[]>([]);
@@ -106,13 +107,14 @@ function App() {
   return <div className="shell">
     <aside><div className="brand"><span className="logo">≈</span> Music<span className="accent">++</span></div>
       <p className="muted small">БИБЛИОТЕКА</p>
+      <button className={page==='yandex'?'nav active':'nav'} onClick={()=>setPage('yandex')}>Яндекс Музыка</button>
       <button className={page==='local'?'nav active':'nav'} onClick={()=>setPage('local')}>Локальная музыка</button>
       <button className={page==='versions'?'nav active':'nav'} onClick={()=>setPage('versions')}>Альтернативные версии</button>
       <div className="aside-note">0.1.0 · сборка разработки</div>
     </aside>
     <main>
       {error && <div className="error" role="alert">{error} <button onClick={()=>setError('')}>Закрыть</button></div>}
-      {page==='local' ? <>
+      {page==='yandex' ? <YandexCatalog onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/> : page==='local' ? <>
         <header><span className="eyebrow">ВАША МУЗЫКА</span><h1>Локальная коллекция</h1><p>Выберите аудиофайлы и слушайте их в этом окне.</p><button className="primary" onClick={addFiles}>Добавить файлы</button></header>
         <section><h2>Очередь <small>{files.length}</small></h2>
           {files.length===0 ? <p className="empty">В очереди пока нет файлов.</p> : files.map((path,i)=><button key={path} className={'track '+(path===current?'selected':'')} onClick={()=>play(path)}><span className="muted">{String(i+1).padStart(2,'0')}</span><span>{name(path)}</span><span className="muted">{path===current?'Выбран':'Локальный'}</span></button>)}
