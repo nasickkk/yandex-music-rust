@@ -232,7 +232,7 @@ pub async fn yandex_wave_more(generation: u64, state: State<'_, YandexState>) ->
         .await.map_err(|_| "Истекло время загрузки рекомендаций".to_string())?;
     match result {
         Ok(batch) => Ok(radio_page(cursor, generation, batch)),
-        Err(ya_music::Error::NotFound) => {
+        Err(ya_music::Error::NotFound(_)) => {
             guard.cursor = None;
             Err("Радиосессия завершена. Запустите Мою волну заново.".into())
         }
