@@ -1,5 +1,7 @@
 //! Standalone local playback prototype. No WebView or network dependencies.
 pub mod equalizer;
+pub mod meter;
+use meter::{MeterHub,Metered};
 use equalizer::{EqControl, Equalizer};
 use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
 use std::{fs::File, path::Path, sync::mpsc, thread, time::{Duration, Instant}};
@@ -35,7 +37,9 @@ pub struct Engine {
 impl Engine {
     pub fn spawn() -> Result<Self, String> { Self::spawn_with_eq(EqControl::default()) }
 
-    pub fn spawn_with_eq(eq: EqControl) -> Result<Self, String> {
+    pub fn spawn_with_eq(eq: EqControl) -> Result<Self, String> { Self::spawn_with_meter(eq,MeterHub::default()) }
+
+    pub fn spawn_with_meter(eq:EqControl,meter:MeterHub)->Result<Self,String>{
         let (tx, rx) = mpsc::sync_channel::<Request>(16);
         let (ready_tx, ready_rx) = mpsc::channel();
         thread::Builder::new().name("native-audio".into()).spawn(move || {
@@ -74,7 +78,7 @@ impl Engine {
                             player.stop();
                             player = Player::connect_new(device.mixer());
                             player.set_volume(state.volume);
-                            player.append(Equalizer::new(decoder, eq.clone()));
+                            player.append(Metered::new(Equalizer::new(decoder, eq.clone()),meter.begin(attempt)));
                             state = Snapshot { attempt, phase: Phase::Playing,
                                 position: Duration::ZERO, played: Duration::ZERO, duration, volume: state.volume };
                         }
@@ -89,7 +93,7 @@ impl Engine {
                             player.stop();
                             player = Player::connect_new(device.mixer());
                             player.set_volume(state.volume);
-                            player.append(Equalizer::new(decoder, eq.clone()));
+                            player.append(Metered::new(Equalizer::new(decoder, eq.clone()),meter.begin(attempt)));
                             state = Snapshot { attempt, phase: Phase::Playing,
                                 position: Duration::ZERO, played: Duration::ZERO, duration, volume: state.volume };
                         }
@@ -101,7 +105,7 @@ impl Engine {
                         }
                         Command::Pause | Command::Resume => {}
                         Command::Stop => {
-                            player.stop(); state.phase = Phase::Idle;
+                            player.stop(); meter.clear(); state.phase = Phase::Idle;
                             state.position = Duration::ZERO; state.duration = None;
                         }
                         Command::Seek(pos) => {
