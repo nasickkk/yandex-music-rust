@@ -30,9 +30,14 @@ jobs:
       - run: cargo +stable test --manifest-path ../Cargo.toml
       - run: cargo +stable test --manifest-path ../crates/native-audio/Cargo.toml
       - run: cargo +stable test --manifest-path src-tauri/Cargo.toml
-      - run: npm run tauri build -- --no-bundle
+      - run: npm run tauri build -- --bundles nsis
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-desktop-dev
-          path: desktop/src-tauri/target/release/yandex-music-plus-plus.exe
+          name: NOCTURN-windows-standalone
+          path: desktop/src-tauri/target/release/NOCTURN.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOCTURN-windows-installer
+          path: desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
