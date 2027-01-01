@@ -1,0 +1,10 @@
+[package]
+name = "native-audio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+rodio = { version = "=0.23.0", features = ["symphonia-all"] }
