@@ -6,6 +6,8 @@ import './style.css';
 import { YandexCatalog } from './YandexCatalog';
 
 type RemoteTrack = {id:string;title:string;artists:string};
+type WaveRun = {generation:number;attempt:number;source:'local'|'yandex'};
+type WaveNext = {generation:number;batchId:string;track:RemoteTrack;source:'local'|'yandex';audio:AudioStatus;notice:string|null};
 type Replacement = { originalTrackId: string; sourceKind: 'youtube' | 'local'; sourceId: string };
 type AudioStatus = {attempt: number; phase: 'idle' | 'playing' | 'paused' | 'ended'; position: number; duration: number | null; volume: number};
 type AudioAction = {type:'play';path:string} | {type:'pause'|'resume'|'stop'|'status'} | {type:'seek';seconds:number} | {type:'volume';value:number};
@@ -18,6 +20,9 @@ function App() {
   const [files, setFiles] = useState<string[]>([]);
   const [current, setCurrent] = useState<string>();
   const [remote, setRemote] = useState<RemoteTrack>();
+  const [waveRun, setWaveRun] = useState<WaveRun>();
+  const [waveNotice, setWaveNotice] = useState('');
+  const [catalogVisited, setCatalogVisited] = useState(false);
   const [entries, setEntries] = useState<Replacement[]>([]);
   const [track, setTrack] = useState('');
   const [kind, setKind] = useState<Replacement['sourceKind']>('youtube');
@@ -40,7 +45,8 @@ function App() {
     try {
       const result = await invoke<AudioStatus>('audio_command', {action});
       setAudio(result);
-      if (action.type === 'play') {setCurrent(action.path);setRemote(undefined);}
+      if (action.type === 'play') {setCurrent(action.path);setRemote(undefined);setWaveRun(undefined);setWaveNotice('');}
+      if (action.type === 'stop') {setWaveRun(undefined);setWaveNotice('');}
       return result;
     } catch (e) { setError(message(e)); }
     finally { control.current = false; setAudioBusy(false); }
@@ -53,8 +59,22 @@ function App() {
     setAudioBusy(true);setError('');
     try {
       const result = await invoke<AudioStatus>('yandex_play_track',{trackId:track.id});
-      setAudio(result);setCurrent(undefined);setRemote(track);
+      setAudio(result);setCurrent(undefined);setRemote(track);setWaveRun(undefined);setWaveNotice('');
     } catch (e) { setError(message(e)); }
+    finally {control.current=false;setAudioBusy(false);}
+  }
+
+  async function playWave(generation: number, expectedAttempt: number|null = null, skip = false) {
+    if (control.current) return;
+    control.current = true;
+    revision.current++;
+    setAudioBusy(true);setError('');setWaveNotice('');
+    try {
+      const result = await invoke<WaveNext>('yandex_wave_next',{generation,expectedAttempt,skip});
+      setAudio(result.audio);setCurrent(undefined);setRemote(result.track);
+      setWaveRun({generation:result.generation,attempt:result.audio.attempt,source:result.source});
+      setWaveNotice(result.notice || '');
+    } catch (e) {setError(message(e));setWaveRun(undefined);}
     finally {control.current=false;setAudioBusy(false);}
   }
 
@@ -69,17 +89,21 @@ function App() {
         const result = await invoke<AudioStatus>('audio_command', {action:{type:'status'}});
         if (cancelled || before !== revision.current) return;
         setAudio(result);
+        if (waveRun && (result.attempt !== waveRun.attempt || result.phase === 'idle')) {
+          setWaveRun(undefined);setWaveNotice('');return;
+        }
         if (result.phase === 'ended' && result.attempt !== handledEnd.current) {
           handledEnd.current = result.attempt;
           const next = current ? files[files.indexOf(current)+1] : undefined;
-          if (next) void audioAction({type:'play',path:next});
+          if (waveRun && result.attempt===waveRun.attempt) void playWave(waveRun.generation,waveRun.attempt);
+          else if (next) void audioAction({type:'play',path:next});
         }
       } catch (e) {
         if (!cancelled && before === revision.current) setError(message(e));
       } finally { polling.current = false; }
     }, 350);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [current, remote, files]);
+  }, [current, remote, files, waveRun]);
 
   async function refresh() { setEntries(await invoke<Replacement[]>('list_replacements')); }
   useEffect(() => { refresh().catch(e => setError(message(e))); }, []);
@@ -121,20 +145,23 @@ function App() {
   return <div className="shell">
     <aside><div className="brand"><span className="logo">≈</span> Music<span className="accent">++</span></div>
       <p className="muted small">БИБЛИОТЕКА</p>
-      <button className={page==='yandex'?'nav active':'nav'} onClick={()=>setPage('yandex')}>Яндекс Музыка</button>
+      <button className={page==='yandex'?'nav active':'nav'} onClick={()=>{setCatalogVisited(true);setPage('yandex');}}>Яндекс Музыка</button>
       <button className={page==='local'?'nav active':'nav'} onClick={()=>setPage('local')}>Локальная музыка</button>
       <button className={page==='versions'?'nav active':'nav'} onClick={()=>setPage('versions')}>Альтернативные версии</button>
       <div className="aside-note">0.1.0 · сборка разработки</div>
     </aside>
     <main>
       {error && <div className="error" role="alert">{error} <button onClick={()=>setError('')}>Закрыть</button></div>}
-      {page==='yandex' ? <YandexCatalog audioBusy={audioBusy} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/> : page==='local' ? <>
+      {waveNotice && <p className="muted" role="status">{waveNotice}</p>}
+      {audioBusy && <p className="muted" role="status">Подготовка воспроизведения…</p>}
+      {catalogVisited && <div hidden={page!=='yandex'}><YandexCatalog audioBusy={audioBusy} waveActive={!!waveRun} onWavePlay={playWave} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/></div>}
+      {page==='yandex' ? null : page==='local' ? <>
         <header><span className="eyebrow">ВАША МУЗЫКА</span><h1>Локальная коллекция</h1><p>Выберите аудиофайлы и слушайте их в этом окне.</p><button className="primary" onClick={addFiles}>Добавить файлы</button></header>
         <section><h2>Очередь <small>{files.length}</small></h2>
           {files.length===0 ? <p className="empty">В очереди пока нет файлов.</p> : files.map((path,i)=><button key={path} className={'track '+(path===current?'selected':'')} onClick={()=>play(path)}><span className="muted">{String(i+1).padStart(2,'0')}</span><span>{name(path)}</span><span className="muted">{path===current?'Выбран':'Локальный'}</span></button>)}
         </section>
       </> : <>
-        <header><span className="eyebrow">TRACK REPLACEMENT</span><h1>Альтернативные версии</h1><p>Сохраните соответствие оригинального ID Яндекса и альтернативного источника. Применение в «Моей волне» требует будущего API-адаптера.</p></header>
+        <header><span className="eyebrow">TRACK REPLACEMENT</span><h1>Альтернативные версии</h1><p>Сохраните соответствие оригинального ID Яндекса и альтернативного источника. Локальные версии применяются при следующей рекомендации. YouTube пока возвращает управление оригинальному источнику.</p></header>
         <form onSubmit={save} className="form"><label>ID трека Яндекса<input required value={track} onChange={e=>setTrack(e.target.value)} placeholder="ID трека"/></label>
           <label>Источник<select value={kind} onChange={e=>{setKind(e.target.value as Replacement['sourceKind']);setSource('');}}><option value="youtube">YouTube — ID видео</option><option value="local">Локальный файл</option></select></label>
           {kind==='youtube' ? <label>ID видео (11 символов)<input required value={source} onChange={e=>setSource(e.target.value)} maxLength={11}/></label> : <div><button type="button" onClick={async()=>{try{const p=await pick(false);if(typeof p==='string')setSource(p);}catch(e){setError(message(e));}}}>Выбрать файл</button> <span className="muted">{source?name(source):'Не выбран'}</span></div>}
@@ -144,14 +171,14 @@ function App() {
         {entries.map(e=><div className="entry" key={e.originalTrackId}><span>Яндекс · {e.originalTrackId}</span><span className="muted">{e.sourceKind==='local'?name(e.sourceId):'YouTube · '+e.sourceId}</span><button disabled={busy} onClick={()=>remove(e.originalTrackId)}>Удалить</button></div>)}</section>
       </>}
     </main>
-    <footer><div className="now"><span className="cover">♫</span><div><strong>{remote?remote.title:current?name(current):'Ничего не выбрано'}</strong><p className="muted small">{remote?'Яндекс Музыка · '+remote.artists:'Нативный аудиодвижок'} · {audio.phase==='playing'?'Воспроизведение':audio.phase==='paused'?'Пауза':audio.phase==='ended'?'Завершено':'Остановлено'}</p></div></div>
+    <footer><div className="now"><span className="cover">♫</span><div><strong>{remote?remote.title:current?name(current):'Ничего не выбрано'}</strong><p className="muted small">{waveRun?'Моя волна · '+(waveRun.source==='local'?'Локальная версия':'Яндекс Музыка'):remote?'Яндекс Музыка · '+remote.artists:'Нативный аудиодвижок'} · {audio.phase==='playing'?'Воспроизведение':audio.phase==='paused'?'Пауза':audio.phase==='ended'?'Завершено':'Остановлено'}</p></div></div>
       <div className="controls"><button aria-label="Предыдущий трек" disabled={audioBusy || !current || files.indexOf(current)<=0} onClick={()=>step(-1)}>‹</button>
       <div className="native-controls"><div className="transport">
         <button aria-label={audio.phase==='playing'?'Пауза':'Воспроизвести'} disabled={audioBusy || (!current && !remote)} onClick={()=>{if(audio.phase==='playing')void audioAction({type:'pause'});else if(audio.phase==='paused')void audioAction({type:'resume'});else if(remote)void playRemote(remote);else if(current)void audioAction({type:'play',path:current});}}>{audio.phase==='playing'?'Ⅱ':'▶'}</button>
         <button aria-label="Остановить" disabled={audioBusy || (!current && !remote) || audio.phase==='idle'} onClick={()=>void audioAction({type:'stop'})}>■</button>
         <label className="volume"><span>Громкость</span><input aria-label="Громкость" type="range" min={0} max={1} step={0.05} value={audio.volume} disabled={audioBusy || (!current && !remote)} onChange={e=>void audioAction({type:'volume',value:Number(e.target.value)})}/></label>
       </div><div className="timeline"><span>{clock(audio.position)}</span><input aria-label="Позиция воспроизведения" type="range" min={0} max={audio.duration || 1} step={0.1} value={Math.min(audio.position,audio.duration || 1)} disabled={audioBusy || !audio.duration || !['playing','paused'].includes(audio.phase)} onChange={e=>void audioAction({type:'seek',seconds:Number(e.target.value)})}/><span>{audio.duration===null?'—':clock(audio.duration)}</span></div></div>
-      <button aria-label="Следующий трек" disabled={audioBusy || !current || files.indexOf(current)>=files.length-1} onClick={()=>step(1)}>›</button></div></footer>
+      <button aria-label="Следующий трек" disabled={audioBusy || (!waveRun && (!current || files.indexOf(current)>=files.length-1))} onClick={()=>{if(waveRun)void playWave(waveRun.generation,waveRun.attempt,true);else step(1);}}>›</button></div></footer>
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
