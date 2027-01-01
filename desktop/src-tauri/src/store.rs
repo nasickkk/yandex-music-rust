@@ -110,6 +110,46 @@ mod tests {
         assert!(store.list().unwrap().is_empty());
     }
     #[test]
+    fn replacement_survives_database_reopen() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ympp-store-test-{}-{}", std::process::id(), nonce));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("library.sqlite3");
+        let expected = entry();
+        {
+            let store = Store::open(&path).unwrap();
+            store.save(&expected).unwrap();
+        }
+        {
+            let store = Store::open(&path).unwrap();
+            assert_eq!(store.list().unwrap(), vec![expected.clone()]);
+            let mut wave = Wave::new("new-session".into());
+            store.load_into(&mut wave).unwrap();
+            assert!(wave.enqueue(Recommendation {
+                session_id: "new-session".into(),
+                batch_id: "new-batch".into(),
+                track_id: expected.original_track_id.clone(),
+            }));
+            assert_eq!(wave.start_next(|_| true).unwrap().source,
+                expected.source().unwrap());
+            store.remove(&expected.original_track_id).unwrap();
+        }
+        assert!(Store::open(&path).unwrap().list().unwrap().is_empty());
+    }
+    #[test]
+    fn newer_database_version_is_rejected() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA user_version = 999;").unwrap();
+        assert!(Store::init(db).is_err());
+    }
+    #[test]
     fn invalid_youtube_id_is_rejected() {
         let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
         let mut e = entry();
