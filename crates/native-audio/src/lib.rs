@@ -1,0 +1,154 @@
+//! Standalone local playback prototype. No WebView or network dependencies.
+use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
+use std::{fs::File, path::Path, sync::mpsc, thread, time::Duration};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase { Idle, Playing, Paused, Ended }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    pub attempt: u64,
+    pub phase: Phase,
+    pub position: Duration,
+    pub duration: Option<Duration>,
+    pub volume: f32,
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Play { attempt: u64, path: std::path::PathBuf },
+    Pause, Resume, Stop, Seek(Duration), Volume(f32), Status,
+}
+
+type Response = Result<Snapshot, String>;
+type Request = (Command, mpsc::Sender<Response>);
+
+pub struct Engine {
+    tx: mpsc::SyncSender<Request>,
+}
+
+impl Engine {
+    pub fn spawn() -> Result<Self, String> {
+        let (tx, rx) = mpsc::sync_channel::<Request>(16);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        thread::Builder::new().name("native-audio".into()).spawn(move || {
+            // Device and Player stay on the worker thread for their whole lifetime.
+            let device = match DeviceSinkBuilder::open_default_sink() {
+                Ok(d) => d,
+                Err(e) => { let _ = ready_tx.send(Err(e.to_string())); return; }
+            };
+            let mut player = Player::connect_new(device.mixer());
+            let mut state = Snapshot {
+                attempt: 0, phase: Phase::Idle, position: Duration::ZERO,
+                duration: None, volume: 1.0,
+            };
+            if ready_tx.send(Ok(())).is_err() { return; }
+            while let Ok((cmd, reply)) = rx.recv() {
+                if matches!(state.phase, Phase::Playing | Phase::Paused) {
+                    if player.empty() {
+                        state.phase = Phase::Ended;
+                        state.position = state.duration.unwrap_or_else(|| player.get_pos());
+                    } else { state.position = player.get_pos(); }
+                }
+                let result = (|| -> Result<(), String> {
+                    match cmd {
+                        Command::Play { attempt, path } => {
+                            if attempt <= state.attempt { return Err("stale playback attempt".into()); }
+                            // Prepare the new decoder before stopping the old player.
+                            let decoder = decode(&path)?;
+                            let duration = decoder.total_duration();
+                            player.stop();
+                            player = Player::connect_new(device.mixer());
+                            player.set_volume(state.volume);
+                            player.append(decoder);
+                            state = Snapshot { attempt, phase: Phase::Playing,
+                                position: Duration::ZERO, duration, volume: state.volume };
+                        }
+                        Command::Pause if state.phase == Phase::Playing => {
+                            player.pause(); state.phase = Phase::Paused;
+                        }
+                        Command::Resume if state.phase == Phase::Paused => {
+                            player.play(); state.phase = Phase::Playing;
+                        }
+                        Command::Pause | Command::Resume => {}
+                        Command::Stop => {
+                            player.stop(); state.phase = Phase::Idle;
+                            state.position = Duration::ZERO; state.duration = None;
+                        }
+                        Command::Seek(pos) => {
+                            if !matches!(state.phase, Phase::Playing | Phase::Paused) {
+                                return Err("no active track".into());
+                            }
+                            if state.duration.is_some_and(|d| pos > d) {
+                                return Err("position exceeds track duration".into());
+                            }
+                            player.try_seek(pos).map_err(|e| e.to_string())?;
+                            state.position = pos;
+                        }
+                        Command::Volume(v) => {
+                            validate_volume(v)?;
+                            player.set_volume(v); state.volume = v;
+                        }
+                        Command::Status => {}
+                    }
+                    Ok(())
+                })().map(|_| state.clone());
+                let _ = reply.send(result);
+            }
+            player.stop();
+        }).map_err(|e| e.to_string())?;
+        ready_rx.recv().map_err(|e| e.to_string())??;
+        Ok(Self { tx })
+    }
+
+    /// Synchronous request; UI integration must call this off the UI thread.
+    pub fn request(&self, command: Command) -> Response {
+        let (tx, rx) = mpsc::channel();
+        self.tx.send((command, tx)).map_err(|_| "audio worker stopped".to_string())?;
+        rx.recv().map_err(|_| "audio worker stopped".to_string())?
+    }
+}
+
+fn decode(path: &Path) -> Result<Decoder<std::io::BufReader<File>>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    Decoder::try_from(file).map_err(|e| e.to_string())
+}
+
+fn validate_volume(v: f32) -> Result<(), String> {
+    if v.is_finite() && (0.0..=1.0).contains(&v) { Ok(()) }
+    else { Err("volume must be between 0 and 1".into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    fn wav() -> Vec<u8> {
+        let mut b = Vec::new();
+        let data_len = 1600u32;
+        b.extend(b"RIFF"); b.extend((36 + data_len).to_le_bytes());
+        b.extend(b"WAVEfmt "); b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes()); b.extend(1u16.to_le_bytes());
+        b.extend(8000u32.to_le_bytes()); b.extend(16000u32.to_le_bytes());
+        b.extend(2u16.to_le_bytes()); b.extend(16u16.to_le_bytes());
+        b.extend(b"data"); b.extend(data_len.to_le_bytes());
+        b.resize(44 + data_len as usize, 0);
+        b
+    }
+    #[test]
+    fn decode_pcm_wav_without_output_device() {
+        let decoder = Decoder::try_from(Cursor::new(wav())).unwrap();
+        assert_eq!(decoder.count(), 800);
+    }
+    #[test]
+    fn invalid_audio_is_rejected() {
+        assert!(Decoder::try_from(Cursor::new(vec![0u8; 64])).is_err());
+    }
+    #[test]
+    fn volume_rejects_nonfinite_and_out_of_range() {
+        for v in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            assert!(validate_volume(v).is_err());
+        }
+        for v in [0.0, 0.5, 1.0] { assert!(validate_volume(v).is_ok()); }
+    }
+}
