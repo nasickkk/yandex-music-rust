@@ -5,7 +5,28 @@ use ya_music::{AccessToken, Client, SearchScope, Track, Account};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
-pub struct YandexState(Mutex<()>);
+pub struct YandexState(Mutex<RadioState>);
+
+#[derive(Default)]
+struct RadioState {
+    cursor: Option<RadioCursor>,
+    generation: u64,
+}
+
+struct RadioCursor {
+    client: Client,
+    session_id: String,
+    seen: std::collections::VecDeque<String>,
+}
+
+const MAX_SEEN: usize = 1000;
+
+fn remember(seen: &mut std::collections::VecDeque<String>, id: &str) -> bool {
+    if id.is_empty() || seen.iter().any(|old| old == id) { return false; }
+    seen.push_back(id.to_owned());
+    if seen.len() > MAX_SEEN { seen.pop_front(); }
+    true
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,12 +143,13 @@ async fn stored() -> Result<Option<Zeroizing<String>>, String> {
 #[tauri::command]
 pub async fn yandex_login(token: String, state: State<'_, YandexState>) -> Result<Profile, String> {
     let token = Zeroizing::new(token);
-    let _guard = state.0.lock().await;
+    let mut guard = state.0.lock().await;
     let c = client(token.trim())?;
     let result = profile(&c).await?;
     // Only overwrite existing credentials after verification.
     tauri::async_runtime::spawn_blocking(move || write_token(token.trim()))
         .await.map_err(|_| "Ошибка хранилища".to_string())??;
+    guard.cursor = None;
     Ok(result)
 }
 
@@ -140,9 +162,11 @@ pub async fn yandex_profile(state: State<'_, YandexState>) -> Result<Option<Prof
 
 #[tauri::command]
 pub async fn yandex_logout(state: State<'_, YandexState>) -> Result<(), String> {
-    let _guard = state.0.lock().await;
+    let mut guard = state.0.lock().await;
     tauri::async_runtime::spawn_blocking(delete_token)
-        .await.map_err(|_| "Ошибка хранилища".to_string())?
+        .await.map_err(|_| "Ошибка хранилища".to_string())??;
+    guard.cursor = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -162,9 +186,120 @@ pub async fn yandex_search(query: String, page: u32, state: State<'_, YandexStat
         page: result.page, last_page: ya_music::LAST_SEARCH_PAGE })
 }
 
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioPage {
+    generation: u64,
+    batch_id: String,
+    tracks: Vec<CatalogTrack>,
+}
+
+fn radio_page(cursor: &mut RadioCursor, generation: u64, batch: ya_music::WaveBatch) -> RadioPage {
+    let tracks = batch.tracks.into_iter()
+        .filter(|t| remember(&mut cursor.seen, &t.id))
+        .map(Into::into).collect();
+    RadioPage { generation, batch_id: batch.batch_id, tracks }
+}
+
+#[tauri::command]
+pub async fn yandex_wave_start(state: State<'_, YandexState>) -> Result<RadioPage, String> {
+    let mut guard = state.0.lock().await;
+    let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
+    let c = client(&token)?;
+    profile(&c).await?;
+    let session = tokio::time::timeout(std::time::Duration::from_secs(20),
+        c.start_radio(&[ya_music::StationId::my_wave()]))
+        .await.map_err(|_| "Истекло время запуска Моей волны".to_string())?
+        .map_err(api_error)?;
+    let generation = guard.generation.checked_add(1).ok_or("Перезапустите приложение")?;
+    let mut cursor = RadioCursor { client: c, session_id: session.id, seen: Default::default() };
+    let page = radio_page(&mut cursor, generation, session.batch);
+    guard.generation = generation;
+    guard.cursor = Some(cursor);
+    Ok(page)
+}
+
+#[tauri::command]
+pub async fn yandex_wave_more(generation: u64, state: State<'_, YandexState>) -> Result<RadioPage, String> {
+    let mut guard = state.0.lock().await;
+    if generation != guard.generation { return Err("Радиосессия изменилась".into()); }
+    let cursor = guard.cursor.as_mut().ok_or("Запустите Мою волну заново")?;
+    // The list contains delivered original IDs, not fabricated listening history.
+    let delivered: Vec<String> = cursor.seen.iter().cloned().collect();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(20),
+        cursor.client.radio_batch(&cursor.session_id, &delivered))
+        .await.map_err(|_| "Истекло время загрузки рекомендаций".to_string())?;
+    match result {
+        Ok(batch) => Ok(radio_page(cursor, generation, batch)),
+        Err(ya_music::Error::NotFound) => {
+            guard.cursor = None;
+            Err("Радиосессия завершена. Запустите Мою волну заново.".into())
+        }
+        Err(e) => Err(api_error(e)),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessStatus {
+    access: &'static str,
+    preview_ms: Option<u64>,
+    stream_ready: bool,
+}
+
+fn access_status(access: ya_music::PlaybackAccess, stream: Option<&ya_music::StreamSource>) -> AccessStatus {
+    let (label, preview_ms) = match access {
+        ya_music::PlaybackAccess::Full => ("full", None),
+        ya_music::PlaybackAccess::Preview { duration } =>
+            ("preview", Some(duration.as_millis().min(u64::MAX as u128) as u64)),
+        ya_music::PlaybackAccess::Unavailable => ("unavailable", None),
+    };
+    let stream_ready = label == "full" && stream.is_some_and(|s|
+        s.key.is_none() && s.is_preview != Some(true) && s.url.starts_with("https://"));
+    AccessStatus { access: label, preview_ms, stream_ready }
+}
+
+#[tauri::command]
+pub async fn yandex_playback_check(track_id: String, state: State<'_, YandexState>) -> Result<AccessStatus, String> {
+    if track_id.is_empty() || track_id.len() > 128 ||
+        !track_id.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+        return Err("Некорректный ID трека".into());
+    }
+    let _guard = state.0.lock().await;
+    let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
+    let c = client(&token)?;
+    let p = tokio::time::timeout(std::time::Duration::from_secs(20),
+        c.playback(&track_id, ya_music::StreamQuality::Standard))
+        .await.map_err(|_| "Истекло время проверки доступа".to_string())?
+        .map_err(api_error)?;
+    // Signed URLs and encryption keys never cross the frontend IPC boundary.
+    Ok(access_status(p.access, p.stream.as_ref()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delivered_ids_are_deduplicated_and_bounded() {
+        let mut ids = std::collections::VecDeque::new();
+        assert!(remember(&mut ids, "42"));
+        assert!(!remember(&mut ids, "42"));
+        assert!(!remember(&mut ids, ""));
+        for i in 100..1200 { assert!(remember(&mut ids, &i.to_string())); }
+        assert_eq!(ids.len(), MAX_SEEN);
+        assert_eq!(ids.front().unwrap(), "200");
+    }
+
+    #[test]
+    fn restricted_access_never_enables_full_stream() {
+        for a in [ya_music::PlaybackAccess::Unavailable,
+            ya_music::PlaybackAccess::Preview { duration: std::time::Duration::from_secs(30) },
+            ya_music::PlaybackAccess::Full] {
+            assert!(!access_status(a, None).stream_ready);
+        }
+    }
+
     #[test]
     fn rejects_blank_or_unsafe_token_format() {
         for t in ["", "a b", "a\nb", "токен"] {
