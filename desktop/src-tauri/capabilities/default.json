@@ -1,0 +1,11 @@
+{
+  "identifier": "main-window",
+  "description": "Local desktop UI and user-selected audio files",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open"
+  ]
+}
