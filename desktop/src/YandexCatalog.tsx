@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { TrackCover } from './TrackCover';
 
 type Profile = {displayName: string | null; login: string | null; hasPlus: boolean; serviceAvailable: boolean};
-type Track = {id: string; title: string; artists: string; albumTitle: string | null; durationMs: number | null};
+type Track = {id: string; title: string; artists: string; albumTitle: string | null; durationMs: number | null; coverUrl?:string|null};
 type RadioPage = {generation:number;batchId:string;tracks:Track[]};
 type AccessStatus = {access:'full'|'preview'|'unavailable';previewMs:number|null;streamReady:boolean};
 type LikedPage={tracks:Track[];page:number;total:number};
@@ -97,7 +98,7 @@ export function YandexCatalog({onReplace,onPlay,audioBusy,waveActive,onWavePlay,
     void run(async()=>setPlaylistTracks({title:p.title,tracks:await invoke<Track[]>('yandex_playlist_tracks',{owner:p.owner,kind:p.kind})}));
   }
   function row(t:Track,i:number,likedRow=false){
-    return <div className="entry" key={t.id+':'+i}><div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div><div className="catalog-actions">
+    return <div className="entry" key={t.id+':'+i}><div className="catalog-track-title"><TrackCover url={t.coverUrl} className="cover track-cover"/><div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div></div><div className="catalog-actions">
       <button disabled={busy||audioBusy} onClick={()=>void onPlay(t)}>Слушать</button>
       <button disabled={busy} onClick={()=>changeLike(t.id,!likedRow)}>{likedRow?'Убрать лайк':'Лайк Яндекс'}</button>
       <button disabled={busy} onClick={()=>saveTrack(t)}>В мою библиотеку</button>
@@ -146,7 +147,7 @@ export function YandexCatalog({onReplace,onPlay,audioBusy,waveActive,onWavePlay,
         <p className="muted small">Треков в порции: {radio.tracks.length}</p>
         {radio.tracks.length===0 && <p className="empty">Новых треков в этой порции нет. Можно продолжить очередь или запросить следующую порцию.</p>}
         {radio.tracks.map(t=><div className="entry" key={t.id}>
-          <div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div>
+          <div className="catalog-track-title"><TrackCover url={t.coverUrl} className="cover track-cover"/><div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div></div>
           <button disabled={busy} onClick={()=>checkAccess(t.id)}>Проверить доступ</button>
           <div className="catalog-actions"><button disabled={busy || audioBusy} onClick={()=>void onPlay(t)}>Отдельно</button><button disabled={busy || audioBusy} onClick={()=>onReplace(t.id)}>Привязать версию</button><button disabled={busy} onClick={()=>saveTrack(t)}>В мою библиотеку</button></div>
         </div>)}
@@ -162,7 +163,7 @@ export function YandexCatalog({onReplace,onPlay,audioBusy,waveActive,onWavePlay,
       {result && <><p className="muted">Запрос: {searched} · Страница {result.page+1}</p>
         {result.tracks.length===0 && <p className="empty">На этой странице нет треков.</p>}
         {result.tracks.map((t,i)=><div className="entry" key={t.id+':'+i}>
-          <div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div>
+          <div className="catalog-track-title"><TrackCover url={t.coverUrl} className="cover track-cover"/><div><strong>{t.title || t.id}</strong><p className="muted small">{t.artists} · {duration(t.durationMs)}</p></div></div>
           <span className="muted">ID: {t.id}</span><div className="catalog-actions"><button disabled={busy || audioBusy} onClick={()=>void onPlay(t)}>Слушать</button><button disabled={busy || audioBusy} onClick={()=>onReplace(t.id)}>Привязать версию</button></div>
         </div>)}
         <div className="catalog-pages"><button disabled={busy || result.page===0} onClick={()=>search(searched,result.page-1)}>Назад</button>
