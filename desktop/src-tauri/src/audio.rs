@@ -9,6 +9,7 @@ pub struct Controller {
     attempt: u64,
     remote: bool,
     intent_revision: u64,
+    external: Option<playback_core::external::Ticket>,
 }
 pub type AudioState = Arc<Mutex<Controller>>;
 
@@ -47,6 +48,17 @@ impl From<Snapshot> for AudioStatus {
 }
 
 impl Controller {
+    pub(crate) fn reserve_external(&mut self, ticket: playback_core::external::Ticket, revision: u64) -> Result<AudioStatus, String> {
+        if self.external.is_some() || self.intent_revision != revision { return Err("Другой источник уже занят".into()); }
+        let status = self.execute(Action::Stop)?;
+        self.external = Some(ticket);
+        Ok(status)
+    }
+    pub(crate) fn release_external(&mut self, ticket: playback_core::external::Ticket) -> Result<(), String> {
+        if self.external != Some(ticket) { return Err("Устаревший внешний источник".into()); }
+        self.external = None;
+        Ok(())
+    }
     pub(crate) fn intent_revision(&self) -> u64 { self.intent_revision }
 
     pub(crate) fn play_wave_local(&mut self, path: String) -> Result<AudioStatus, String> {
@@ -57,6 +69,7 @@ impl Controller {
     }
 
     pub(crate) fn play_memory(&mut self, bytes: Vec<u8>) -> Result<AudioStatus, String> {
+        if self.external.is_some() { return Err("Сначала закройте YouTube-плеер".into()); }
         if self.engine.is_none() { self.engine = Some(Engine::spawn()?); }
         self.attempt = self.attempt.checked_add(1).ok_or("Слишком много попыток")?;
         let result = self.engine.as_ref().ok_or("Аудиодвижок недоступен")?
@@ -66,11 +79,13 @@ impl Controller {
     }
 
     pub(crate) fn stop_remote(&mut self) -> Result<(), String> {
+        if self.external.is_some() { return Err("Сначала закройте YouTube-плеер".into()); }
         if self.remote { self.execute(Action::Stop)?; }
         Ok(())
     }
 
     pub(crate) fn execute(&mut self, action: Action) -> Result<AudioStatus, String> {
+        if self.external.is_some() && !matches!(&action, Action::Status) { return Err("Сначала закройте YouTube-плеер".into()); }
         let cmd = match action {
             Action::Play { path } => {
                 let path = PathBuf::from(path);
@@ -112,6 +127,7 @@ pub async fn audio_command(action: Action, state: State<'_, AudioState>) -> Resu
     let controller = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let mut controller = controller.lock().map_err(|e| e.to_string())?;
+        if controller.external.is_some() && !matches!(&action, Action::Status) { return Err("Сначала закройте YouTube-плеер".into()); }
         if matches!(&action, Action::Play { .. } | Action::Stop) {
             controller.intent_revision = controller.intent_revision.checked_add(1)
                 .ok_or("Слишком много команд воспроизведения")?;
@@ -123,6 +139,18 @@ pub async fn audio_command(action: Action, state: State<'_, AudioState>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn external_lease_blocks_native_controls_until_matching_release() {
+        let mut c = Controller::default();
+        let ticket = playback_core::external::Ticket { generation: 1, attempt: 2 };
+        assert_eq!(c.reserve_external(ticket, 0).unwrap().phase, "idle");
+        assert!(c.execute(Action::Stop).is_err());
+        assert!(c.play_memory(vec![0]).is_err());
+        assert!(c.release_external(playback_core::external::Ticket { generation: 2, attempt: 2 }).is_err());
+        assert!(c.stop_remote().is_err());
+        c.release_external(ticket).unwrap();
+        assert!(c.execute(Action::Stop).is_ok());
+    }
     #[test]
     fn idle_status_does_not_open_audio_device() {
         let mut c = Controller::default();
