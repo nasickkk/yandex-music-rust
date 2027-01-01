@@ -66,12 +66,14 @@ pub struct CatalogTrack {
     artists: String,
     album_title: Option<String>,
     duration_ms: Option<u64>,
+    cover_url: Option<String>,
 }
 
 impl From<Track> for CatalogTrack {
     fn from(t: Track) -> Self {
         Self { id: t.id, title: t.title, artists: t.artists, album_title: t.album_title,
-            duration_ms: t.duration.map(|d| d.as_millis().min(u64::MAX as u128) as u64) }
+            duration_ms: t.duration.map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+            cover_url: t.cover_uri.as_deref().and_then(safe_cover) }
     }
 }
 
@@ -695,6 +697,25 @@ pub async fn yandex_playlist_tracks(owner:String,kind:String,state:State<'_,Yand
     let _guard=state.0.lock().await;
     let c=library_client().await?;
     Ok(library_request(c.tracklist(id.into())).await?.tracks.into_iter().map(Into::into).collect())
+}
+fn safe_cover(uri:&str)->Option<String>{
+    let raw=ya_music::cover_url(uri,ya_music::CoverSize::Medium)?;
+    let url=reqwest::Url::parse(&raw).ok()?;
+    if url.scheme()!="https" || url.port_or_known_default()!=Some(443) ||
+        !url.username().is_empty() || url.password().is_some() ||
+        !matches!(url.host_str(),Some("avatars.yandex.net"|"avatars.mds.yandex.net"|"avatars.mds.yandex.ru")){
+        return None;
+    }
+    Some(url.to_string())
+}
+#[tauri::command]
+pub async fn yandex_cover(track_id:String,state:State<'_,YandexState>)->Result<Option<String>,String>{
+    if track_id.is_empty()||track_id.len()>128||!track_id.bytes().all(|b|b.is_ascii_digit()||b==b':'){return Err("Некорректный ID трека".into());}
+    let _guard=state.0.lock().await;
+    let token=stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
+    let c=client(&token)?;
+    let track=library_request(c.track(&track_id)).await?;
+    Ok(track.cover_uri.as_deref().and_then(safe_cover))
 }
 #[cfg(test)]
 mod tests {
