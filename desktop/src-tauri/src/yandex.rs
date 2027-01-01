@@ -512,7 +512,7 @@ pub async fn yandex_wave_next(
 
 
 #[derive(Serialize)]
-struct ExternalReply {
+pub struct ExternalReply {
     effect: &'static str,
     next: Option<WaveNext>,
 }
@@ -520,8 +520,10 @@ struct ExternalReply {
 #[tauri::command]
 pub async fn yandex_wave_external_event(
     generation: u64, attempt: u64, event: String,
+    window: tauri::WebviewWindow,
     state: State<'_, YandexState>, audio: State<'_, AudioState>,
 ) -> Result<ExternalReply, String> {
+    if window.label() != "main" { return Err("Недоверенный источник событий".into()); }
     let mut guard = state.0.lock().await;
     if generation != guard.generation { return Err("Радиосессия изменилась".into()); }
     let cursor = guard.cursor.as_mut().ok_or("Радиосессия завершена")?;
