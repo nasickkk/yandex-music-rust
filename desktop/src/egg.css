@@ -1,0 +1,98 @@
+.nocturn-egg {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, #04050a66, transparent 65%);
+}
+.egg-text {
+  font-family:
+    Segoe UI,
+    system-ui,
+    sans-serif;
+  font-weight: 1000;
+  font-style: italic;
+  letter-spacing: -0.07em;
+  font-size: clamp(42px, 11vw, 168px);
+  line-height: 0.89;
+  text-align: center;
+  color: #fff4dc;
+  text-shadow:
+    4px 4px 0 #181015,
+    0 0 32px #ff7738,
+    0 0 80px #ff4721;
+  opacity: 0;
+  transform: scale(0.3) rotate(-8deg);
+}
+.egg-shockwave {
+  position: absolute;
+  width: 25vmin;
+  aspect-ratio: 1;
+  border: 8px solid #ffc680;
+  border-radius: 50%;
+  opacity: 0;
+  box-shadow: 0 0 50px #ff7b32;
+}
+.nocturn-egg.hiss {
+  animation: egg-anticipation 0.7s ease-in both;
+}
+.nocturn-egg.blast .egg-text {
+  animation: egg-impact 2.4s cubic-bezier(0.15, 0.7, 0.25, 1) both;
+}
+.nocturn-egg.blast .egg-shockwave {
+  animation: egg-ring 1s ease-out both;
+}
+@keyframes egg-anticipation {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes egg-impact {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-10deg);
+  }
+  8% {
+    opacity: 1;
+    transform: scale(1.13) rotate(3deg);
+  }
+  17% {
+    transform: scale(0.98) rotate(-2deg);
+  }
+  24%,
+  76% {
+    opacity: 1;
+    transform: scale(1) rotate(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+@keyframes egg-ring {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(7);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nocturn-egg.hiss,
+  .nocturn-egg.blast .egg-shockwave {
+    animation: none;
+  }
+  .nocturn-egg.blast .egg-text {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}

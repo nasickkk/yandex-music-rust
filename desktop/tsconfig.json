@@ -15,6 +15,8 @@
     "esModuleInterop": true
   },
   "include": [
-    "src"
+    "src",
+    "tests",
+    "playwright.config.ts"
   ]
 }

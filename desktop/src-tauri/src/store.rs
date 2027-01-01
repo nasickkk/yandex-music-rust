@@ -106,7 +106,7 @@ impl Store {
                     glass INTEGER NOT NULL CHECK(glass BETWEEN 35 AND 95),
                     accent TEXT NOT NULL
                 );
-                INSERT INTO appearance VALUES(1,NULL,12,48,70,'#f4cb55');
+                INSERT INTO appearance VALUES(1,NULL,12,48,70,'#c0c5ff');
                 PRAGMA user_version=6; COMMIT;").map_err(err)?;
         }
         Ok(Self(db))

@@ -1,0 +1,246 @@
+import { test, expect } from '@playwright/test';
+import { launch, button, shot } from './fixture';
+
+test('wave, controls, library, navigation and window sizes', async ({ page }) => {
+  const errors = await launch(page);
+  const click = (label: string) => button(page, label).click();
+  const size = (width: number, height: number) => page.setViewportSize({ width, height });
+  await click('Слушать');
+  await expect(page.getByText('Дальше в волне')).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).calls.filter((c: string) => c === 'bass_level').length))
+    .toBeGreaterThan(18);
+  await shot(page, 'wave');
+  await click('Открыть визуализатор');
+  await expect(page.locator('.orb')).toBeVisible();
+  await page.waitForTimeout(850);
+  await shot(page, 'focus');
+  await click('Свернуть визуализатор');
+  await click('Библиотека');
+  await shot(page, 'library');
+  await click('После полуночи');
+  await shot(page, 'playlist');
+  await click('Избранное');
+  await shot(page, 'favorites');
+  await click('Поиск');
+  await page.getByRole('textbox').fill('Мира');
+  await click('Найти');
+  await expect(page.locator('.track-row')).toHaveCount(1);
+  await shot(page, 'search');
+  await click('Очередь воспроизведения');
+  await shot(page, 'queue');
+  await click('Из библиотеки · 9');
+  await click('Повтор: выкл.');
+  await expect(button(page, 'Повтор: все')).toBeVisible();
+  await click('Перемешать очередь');
+  await click('Настройки');
+  await shot(page, 'settings');
+  await page.getByText('Оформление', { exact: true }).click();
+  await shot(page, 'appearance');
+  await click('Эквалайзер');
+  await shot(page, 'equalizer');
+  await click('Бас');
+  await expect(page.getByLabel('60 Гц')).toHaveValue('6');
+  await click('Применить и сохранить');
+  await expect(page.getByText('Настройки сохранены и применены.')).toBeVisible();
+  await click('Моя волна');
+  await click('Мини-плеер');
+  await size(500, 260);
+  await shot(page, 'mini');
+  await size(420, 220);
+  await shot(page, 'mini-small');
+  await click('Пауза');
+  await click('Воспроизвести');
+  await click('Развернуть');
+  await size(760, 520);
+  await shot(page, 'wave-small');
+  await click('Библиотека');
+  await shot(page, 'library-small');
+  await click('Настройки');
+  await expect(page.locator('.settings-list')).toBeVisible();
+  await size(1440, 900);
+  await click('Моя волна');
+  await shot(page, 'wave-wide');
+  await click('Следующий трек волны');
+  await expect(page.locator('footer')).toContainText('Тихая вода');
+  expect(errors).toEqual([]);
+});
+
+test('signal, pause, transport, volume and seek', async ({ page }) => {
+  const errors = await launch(page);
+  const click = (label: string) => button(page, label).click();
+  const signal = () =>
+    page.locator('canvas.sea').evaluate((node: HTMLCanvasElement) => {
+      const data = node.getContext('2d')!.getImageData(0, 0, node.width, node.height).data;
+      return data.some((value, i) => i % 4 === 3 && value !== 0);
+    });
+  const calls = () =>
+    page.evaluate(() => (window as any).calls.filter((c: string) => c === 'bass_level').length);
+  await click('Слушать');
+  await expect.poll(signal).toBe(true);
+  await page.evaluate(() => {
+    (window as any).bass = 0;
+  });
+  await expect.poll(signal).toBe(false);
+  await page.evaluate(() => {
+    (window as any).bass = 0.15;
+  });
+  await expect.poll(signal).toBe(true);
+  await click('Пауза');
+  await expect.poll(signal).toBe(false);
+  const stopped = await calls();
+  await page.waitForTimeout(350);
+  expect(await calls()).toBe(stopped);
+  await click('Продолжить');
+  await expect.poll(signal).toBe(true);
+  const seek = page.getByLabel('Позиция воспроизведения');
+  const bounds = await seek.boundingBox();
+  await seek.click({ position: { x: bounds!.width * 0.75, y: 9 } });
+  await expect.poll(async () => Number(await seek.inputValue())).toBeGreaterThan(170);
+  await page.getByLabel('Громкость').press('ArrowRight');
+  await expect(page.getByLabel('Громкость')).toHaveValue('0.63');
+  await click('Выключить звук');
+  await expect(page.getByLabel('Громкость')).toHaveValue('0');
+  await click('Включить звук');
+  await expect(page.getByLabel('Громкость')).toHaveValue('0.63');
+  await click('Остановить');
+  await expect(seek).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
+test('local playlists, likes, queue and track versions', async ({ page }) => {
+  const errors = await launch(page);
+  const click = (label: string) => button(page, label).click();
+  const dialog = page.getByRole('dialog');
+  const submit = async (name: string, label: string) => {
+    await dialog.getByRole('textbox').fill(name);
+    await dialog.getByRole('button', { name: label, exact: true }).click();
+    await expect(page.locator('main h1')).toHaveText(name);
+  };
+  await click('Создать плейлист');
+  await submit('Вечерний город', 'Создать');
+  await click('Переименовать');
+  await submit('Мои треки', 'Сохранить');
+  await click('Библиотека');
+  await click('Добавить в избранное библиотеки · Тихая вода');
+  await click('Избранное');
+  await expect(page.locator('.track-row')).toHaveCount(4);
+  await click('Действия · Тихая вода');
+  await click('В плейлист');
+  await dialog.getByRole('button', { name: 'Мои треки' }).click();
+  await click('Мои треки');
+  await expect(page.locator('.track-row')).toHaveCount(1);
+  await click('Слушать список');
+  await expect(page.locator('footer')).toContainText('Тихая вода');
+  await click('Удалить плейлист');
+  await dialog.getByRole('button', { name: 'Удалить плейлист' }).click();
+  await expect(page.locator('main h1')).toHaveText('Плейлисты');
+  await expect(button(page, 'Мои треки')).toHaveCount(0);
+  await shot(page, 'playlists');
+  await click('Яндекс Музыка');
+  await page.locator('.tile').filter({ hasText: 'Вечер' }).click();
+  await expect(page.locator('.track-row')).toHaveCount(9);
+  await click('Библиотека');
+  await click('Слушать · После дождя');
+  await click('Следующий трек');
+  await expect(page.locator('footer')).toContainText('Тихая вода');
+  await click('Предыдущий трек');
+  await expect(page.locator('footer')).toContainText('После дождя');
+  await click('Действия · На исходе');
+  await shot(page, 'track');
+  await click('Привязать версию');
+  await expect(page.getByLabel('ID трека Яндекса')).toHaveValue('1');
+  await page.getByLabel('Источник').selectOption('local');
+  await click('Выбрать файл');
+  await click('Сохранить привязку');
+  await expect(page.locator('.binding')).toContainText('/music/1.flac');
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await shot(page, 'versions');
+  await click('Удалить привязку');
+  await expect(page.locator('.binding')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('welcome, account, import and custom wallpaper', async ({ page }) => {
+  const errors = await launch(page, true);
+  const click = (label: string) => button(page, label).click();
+  await shot(page, 'welcome');
+  await click('Войти в Яндекс');
+  await shot(page, 'account');
+  await page.getByLabel('OAuth-токен').fill('fixture');
+  await click('Подключить аккаунт');
+  await expect(button(page, 'Слушать')).toBeVisible();
+  await click('Добавить музыку');
+  await click('Выбрать файлы');
+  await expect(page.locator('.track-row')).toHaveCount(1);
+  await click('Настройки');
+  await page.getByText('Оформление', { exact: true }).click();
+  await click('Выбрать картинку');
+  await expect(page.locator('.custom .wallpaper')).toBeAttached();
+  await page.getByLabel('Размытие фона').press('Home');
+  await click('Сохранить оформление');
+  await expect(page.getByText('Оформление сохранено.')).toBeVisible();
+  await click('Моя волна');
+  await expect(page.locator('.custom-orb canvas')).toBeVisible();
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await shot(page, 'custom');
+  await click('Ника');
+  await click('Отключить аккаунт');
+  await page.getByRole('dialog').getByRole('button', { name: 'Отключить' }).click();
+  await expect(button(page, 'Войти в Яндекс')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('remote likes, request retry and reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const errors = await launch(page);
+  const click = (label: string) => button(page, label).click();
+  await click('Слушать');
+  await expect(button(page, 'Убрать из избранного Яндекса · После дождя')).toBeVisible();
+  await click('Избранное');
+  await page.evaluate(() => {
+    const ipc = (window as any).__TAURI_INTERNALS__;
+    const original = ipc.invoke;
+    let fail = true;
+    ipc.invoke = async (cmd: string, args: unknown) => {
+      if (cmd === 'yandex_liked_page' && fail) {
+        fail = false;
+        throw new Error('Сеть недоступна');
+      }
+      return original(cmd, args);
+    };
+  });
+  await click('Яндекс Музыка');
+  await expect(page.getByRole('alert')).toHaveText('Сеть недоступна');
+  await click('Повторить');
+  await expect(page.locator('.track-row')).toHaveCount(3);
+  await click('Убрать из избранного Яндекса · Тихая вода');
+  await expect(page.locator('.track-row')).toHaveCount(2);
+  await click('Моя волна');
+  await click('Открыть визуализатор');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.wave')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('five logo clicks trigger the effect and respect the cooldown', async ({ page }) => {
+  // The gesture has a four-second deadline, independent of host CPU load.
+  await page.clock.install({ time: new Date(2025, 0, 1) });
+  await page.clock.pauseAt(new Date(2025, 0, 1, 0, 0, 5));
+  const errors = await launch(page);
+  await button(page, 'Выключить звук').click();
+  await expect(page.getByLabel('Громкость')).toHaveValue('0');
+  const brand = button(page, 'NOCTURN');
+  await brand.click({ clickCount: 4, delay: 35 });
+  await expect(page.locator('.nocturn-egg')).toHaveCount(0);
+  await page.clock.fastForward(250);
+  await brand.click();
+  await expect(page.locator('.nocturn-egg.hiss')).toBeVisible();
+  await page.clock.fastForward(701);
+  await expect(page.locator('.nocturn-egg.blast')).toBeVisible();
+  await page.clock.fastForward(2400);
+  await expect(page.locator('.nocturn-egg')).toHaveCount(0);
+  await brand.click({ clickCount: 5 });
+  await expect(page.locator('.nocturn-egg')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

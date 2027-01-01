@@ -1,0 +1,227 @@
+import { useRef, useState, type CSSProperties } from 'react';
+import {
+  ListMusic,
+  Maximize2,
+  Pause,
+  PictureInPicture2,
+  Play,
+  SkipBack,
+  SkipForward,
+  SlidersVertical,
+  Square,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useApp } from './app';
+import { clock } from './model';
+import { Brand } from './Brand';
+import { TrackCover } from './TrackCover';
+import { Icon, Like, Meta } from './ui';
+import { RepeatIcon, ShuffleIcon } from './Library';
+
+// Keep dragging local. Commit the final value once so a slow IPC response cannot
+// disable a slider mid-gesture or overwrite the user's last pointer position.
+function Range({
+  max,
+  value,
+  label,
+  step,
+  disabled,
+  commit,
+}: {
+  max: number;
+  value: number;
+  label: string;
+  step: number;
+  disabled: boolean;
+  commit: (v: number) => void;
+}) {
+  const [draft, setDraft] = useState<number>();
+  const dragging = useRef(false);
+  const n = draft ?? Math.min(value, max);
+  return (
+    <input
+      type="range"
+      min={0}
+      max={max}
+      step={step}
+      disabled={disabled}
+      value={n}
+      aria-label={label}
+      aria-valuetext={max === 1 ? Math.round(n * 100) + '%' : clock(n)}
+      style={{ '--progress': (100 * n) / max + '%' } as CSSProperties}
+      onPointerDown={(e) => {
+        dragging.current = true;
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerUp={(e) => {
+        if (dragging.current) commit(e.currentTarget.valueAsNumber);
+        dragging.current = false;
+        setDraft(undefined);
+      }}
+      onLostPointerCapture={() => {
+        dragging.current = false;
+        setDraft(undefined);
+      }}
+      onChange={(e) => {
+        if (dragging.current) setDraft(e.target.valueAsNumber);
+        else commit(e.target.valueAsNumber);
+      }}
+    />
+  );
+}
+function Volume() {
+  const { player: p } = useApp();
+  const last = useRef(1);
+  const set = (value: number) => void p.audioAction({ type: 'volume', value });
+  const volume = p.audio.volume;
+  return (
+    <div className="volume">
+      <Icon
+        label={volume ? 'Выключить звук' : 'Включить звук'}
+        disabled={p.busy}
+        onClick={() => {
+          if (volume) last.current = volume;
+          set(volume ? 0 : last.current);
+        }}
+      >
+        {volume ? <Volume2 /> : <VolumeX />}
+      </Icon>
+      <Range max={1} value={volume} step={0.01} label="Громкость" disabled={p.busy} commit={set} />
+    </div>
+  );
+}
+export function Player() {
+  const { player: p, page, go, setModal, profile, tracks } = useApp();
+  const { busy, playing, compact, audio, external } = p;
+  const current = p.currentTrack;
+  const timeline = (
+    <div className="timeline">
+      <time>{clock(audio.position)}</time>
+      <Range
+        label="Позиция воспроизведения"
+        max={audio.duration || 1}
+        disabled={busy || !audio.duration || !['playing', 'paused'].includes(audio.phase)}
+        step={0.1}
+        value={audio.position}
+        commit={(seconds) => void p.audioAction({ type: 'seek', seconds })}
+      />
+      <time>{audio.duration ? clock(audio.duration) : '—:—'}</time>
+    </div>
+  );
+  function toggle() {
+    if (p.canPlay) p.transport('toggle');
+    else if (tracks.length) void p.playQueue(tracks[0], tracks);
+    else if (profile) void p.loadRadio('listen');
+    else if (compact) void p.toggleCompact().then(() => go('library'));
+    else setModal({ type: 'import' });
+  }
+  const transport = (
+    <div className="transport">
+      {!compact && <ShuffleIcon disabled={!!p.mediaTitle && p.queueAttempt === undefined} />}
+      <Icon label="Предыдущий трек" disabled={busy || !p.canPrevious} onClick={() => p.transport('previous')}>
+        <SkipBack className="solid" />
+      </Icon>
+      <Icon label={playing ? 'Пауза' : 'Воспроизвести'} className="play" disabled={busy} onClick={toggle}>
+        {playing ? <Pause className="solid" /> : <Play className="solid" />}
+      </Icon>
+      <Icon label="Следующий трек" disabled={busy || !p.canNext} onClick={() => p.transport('next')}>
+        <SkipForward className="solid" />
+      </Icon>
+      {!compact && <RepeatIcon disabled={!!p.mediaTitle && p.queueAttempt === undefined} />}
+    </div>
+  );
+  const stop = (
+    <Icon label="Остановить" disabled={busy || audio.phase === 'idle'} onClick={() => p.transport('stop')}>
+      <Square size={15} className="solid" />
+    </Icon>
+  );
+  const queue = (
+    <Icon
+      label="Очередь воспроизведения"
+      aria-pressed={page === 'queue'}
+      onClick={() => {
+        if (compact) void p.toggleCompact();
+        go('queue');
+      }}
+    >
+      <ListMusic />
+    </Icon>
+  );
+  const title = p.mediaTitle || p.selected?.title || 'Ничего не играет';
+  const detail = external
+    ? 'Моя волна · YouTube'
+    : p.waveRun?.source === 'local'
+      ? (p.mediaArtist ? p.mediaArtist + ' · ' : '') + 'Локальная версия'
+      : p.mediaArtist ||
+        (p.mediaTitle
+          ? current && 'sourceKind' in current && current.sourceKind === 'local'
+            ? 'На устройстве'
+            : 'Яндекс Музыка'
+          : p.selected?.artists || 'Выберите трек');
+  const now = (
+    <div className="now">
+      <button
+        className="track-info"
+        disabled={!!external}
+        aria-label={current ? 'Действия с текущим треком' : 'К библиотеке'}
+        onClick={() => {
+          if (current) setModal({ type: 'track', track: current });
+          else {
+            if (compact) void p.toggleCompact();
+            go('library');
+          }
+        }}
+      >
+        <TrackCover url={p.cover} track={!p.mediaTitle ? p.selected : undefined} />
+        <Meta title={title} artist={detail} />
+      </button>
+      {current && !external && <Like track={current} />}
+    </div>
+  );
+  if (compact && !external)
+    return (
+      <footer className="mini">
+        <div className="mini-head">
+          <Brand volume={audio.volume} external={false} />
+          <Icon label="Развернуть" onClick={() => void p.toggleCompact()}>
+            <Maximize2 size={17} />
+          </Icon>
+        </div>
+        {now}
+        {timeline}
+        <div className="mini-bottom">
+          {queue}
+          {stop}
+          {transport}
+          <Volume />
+        </div>
+      </footer>
+    );
+  return (
+    <footer className="player">
+      {now}
+      {external ? (
+        <p>Управление в YouTube-плеере</p>
+      ) : (
+        <>
+          <div className="center-controls">
+            {transport}
+            {timeline}
+          </div>
+          <div className="tools">
+            {stop}
+            {queue}
+            <Icon label="Эквалайзер" aria-pressed={page === 'sound'} onClick={() => go('sound')}>
+              <SlidersVertical size={19} />
+            </Icon>
+            <Volume />
+            <Icon label="Мини-плеер" disabled={busy} onClick={() => void p.toggleCompact()}>
+              <PictureInPicture2 />
+            </Icon>
+          </div>
+        </>
+      )}
+    </footer>
+  );
+}

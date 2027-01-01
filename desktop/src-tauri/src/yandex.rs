@@ -449,6 +449,7 @@ fn finish_reason(active: Option<u64>, expected: Option<u64>, observed: u64, phas
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaveNext {
+    upcoming: Vec<CatalogTrack>,
     generation: u64,
     batch_id: String,
     track: CatalogTrack,
@@ -546,7 +547,7 @@ pub async fn yandex_wave_next(
         let bridge = ExternalAttempt::new(generation, &plan, stopped.phase == "idle")
             .expect("validated external plan and stopped native player");
         cursor.external = Some(ExternalPlaying { bridge, track: track.clone(), revision });
-        return Ok(WaveNext { generation, batch_id: plan.original.batch_id.clone(), track,
+        return Ok(WaveNext { upcoming: cursor.pending.iter().cloned().collect(), generation, batch_id: plan.original.batch_id.clone(), track,
             source: "youtube", audio: stopped, notice,
             external: Some(ExternalView { generation, attempt: plan.attempt,
                 video_id: video_id.clone(), url: youtube_url.expect("validated configured origin") }) });
@@ -573,7 +574,7 @@ pub async fn yandex_wave_next(
     match result {
         Ok(audio) => {
             cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt, feedback: Delivery::default() });
-            Ok(WaveNext { generation, batch_id: plan.original.batch_id, track, source: actual, audio, notice, external: None })
+            Ok(WaveNext { upcoming: cursor.pending.iter().cloned().collect(), generation, batch_id: plan.original.batch_id, track, source: actual, audio, notice, external: None })
         }
         Err(e) => {
             cursor.wave.finish(plan.attempt, EndReason::Failed);
@@ -635,6 +636,7 @@ pub async fn yandex_wave_external_event(
                 Ok(audio) => {
                     cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt, feedback: Delivery::default() });
                     Ok(ExternalReply { effect: "fallback", next: Some(WaveNext {
+                        upcoming: cursor.pending.iter().cloned().collect(),
                         generation, batch_id: plan.original.batch_id, track: external.track,
                         source: "yandex", audio, notice: Some("YouTube недоступен: воспроизводится оригинал.".into()), external: None
                     }) })
@@ -662,6 +664,14 @@ async fn library_request<T>(request: impl std::future::Future<Output=Result<T,ya
     tokio::time::timeout(std::time::Duration::from_secs(20),request).await
         .map_err(|_|"Истекло время ожидания Яндекс Музыки".to_string())?.map_err(api_error)
 }
+#[tauri::command]
+pub async fn yandex_liked_ids(state: State<'_, YandexState>) -> Result<Vec<String>, String> {
+    let _guard = state.0.lock().await;
+    let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
+    let client = client(&token)?;
+    library_request(client.liked_track_ids()).await
+}
+
 #[tauri::command]
 pub async fn yandex_liked_page(page: usize,state:State<'_,YandexState>)->Result<LikedPage,String>{
     let _guard=state.0.lock().await;

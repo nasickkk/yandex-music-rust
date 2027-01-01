@@ -1,52 +1,323 @@
-import {useEffect,useState} from 'react';
-import {invoke} from '@tauri-apps/api/core';
+import { useEffect, useMemo, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  ArrowLeft,
+  ArrowUpDown,
+  ChevronRight,
+  Pencil,
+  Play,
+  Plus,
+  Repeat,
+  Repeat1,
+  Search,
+  Shuffle,
+  Trash2,
+} from 'lucide-react';
+import { useApp } from './app';
+import { message, trackCount, type LibraryTrack, type Playlist } from './model';
+import { PlaylistArt } from './TrackCover';
+import { Carousel, Empty, Filter, Icon, matches, Meta, TrackList } from './ui';
+import { RemoteFavorites, RemotePlaylists } from './YandexCatalog';
 
-export type LibraryTrack={id:number;sourceKind:'local'|'yandex';sourceId:string;title:string;artists:string;favorite:boolean};
-type Playlist={id:number;title:string;count:number};
-type Props={version:number;audioBusy:boolean;onPlay:(track:LibraryTrack,queue:LibraryTrack[])=>void;onImport:()=>Promise<void>;onScan:()=>Promise<void>;onChanged:()=>void};
-export function Library({version,audioBusy,onPlay,onImport,onScan,onChanged}:Props){
-  const [tracks,setTracks]=useState<LibraryTrack[]>([]);
-  const [playlists,setPlaylists]=useState<Playlist[]>([]);
-  const [selected,setSelected]=useState<number|null>(null);
-  const [target,setTarget]=useState('');
-  const [title,setTitle]=useState('');
-  const [favorites,setFavorites]=useState(false);
-  const [filter,setFilter]=useState('');
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState('');
-  async function refresh(){
-    const [t,p]=await Promise.all([invoke<LibraryTrack[]>('library_list',{playlist:selected}),invoke<Playlist[]>('library_playlists')]);
-    setTracks(t);setPlaylists(p);
-  }
-  useEffect(()=>{let active=true;Promise.all([invoke<LibraryTrack[]>('library_list',{playlist:selected}),invoke<Playlist[]>('library_playlists')])
-    .then(([t,p])=>{if(active){setTracks(t);setPlaylists(p);}}).catch(e=>{if(active)setError(String(e));});
-    return()=>{active=false;};},[selected,version]);
-  async function run(task:()=>Promise<unknown>){if(busy)return;setBusy(true);setError('');try{await task();await refresh();onChanged();}catch(e){setError(String(e));}finally{setBusy(false);}}
-  const shown=tracks.filter(t=>(!favorites||t.favorite)&& (t.title+' '+t.artists).toLowerCase().includes(filter.toLowerCase()));
-  return <>
-    <header><span className="eyebrow">MUSIC LIBRARY</span><h1>Моя библиотека</h1><p>Локальные файлы и сохранённые треки Яндекса. Плейлисты и избранное здесь хранятся на компьютере.</p>
-    <button className="primary" disabled={busy||audioBusy} onClick={()=>void run(onImport)}>Добавить файлы</button> <button disabled={busy||audioBusy} onClick={()=>void run(onScan)}>Сканировать папку</button></header>
-    {error&&<p role="alert" className="error">{error}</p>}
-    <section><h2>Плейлисты</h2><form className="form" onSubmit={e=>{e.preventDefault();void run(async()=>{await invoke('library_create_playlist',{title});setTitle('');});}}>
-      <label>Название<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={100}/></label>
-      <button disabled={busy||!title.trim()}>Создать</button>
-    </form>
-    <div className="catalog-pages"><button onClick={()=>{setSelected(null);setFavorites(false);}}>Все треки</button><button onClick={()=>{setSelected(null);setFavorites(true);}}>Избранное</button>
-    {playlists.map(p=><button key={p.id} onClick={()=>{setSelected(p.id);setFavorites(false);}}>{p.title} · {p.count}</button>)}</div>
-    {selected!==null&&<div className="catalog-actions"><button disabled={busy||!title.trim()} onClick={()=>void run(async()=>{await invoke('library_rename_playlist',{id:selected,title});setTitle('');})}>Переименовать (название выше)</button>
-      <button disabled={busy} onClick={()=>{if(window.confirm('Удалить плейлист? Треки останутся в библиотеке.'))void run(async()=>{await invoke('library_delete_playlist',{id:selected});setSelected(null);});}}>Удалить плейлист</button></div>}
-    </section>
-    <section><h2>{favorites?'Избранное':selected===null?'Все треки':playlists.find(p=>p.id===selected)?.title||'Плейлист'} · {shown.length}</h2>
-      <label>Поиск<input value={filter} onChange={e=>setFilter(e.target.value)}/></label>
-      <label>Добавить в плейлист<select value={target} onChange={e=>setTarget(e.target.value)}><option value="">Выберите плейлист</option>{playlists.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select></label>
-      <button className="primary" disabled={busy||audioBusy||!shown.length} onClick={()=>onPlay(shown[0],shown)}>Слушать список</button>
-      {shown.length===0&&<p className="empty">Треков нет.</p>}
-      {shown.map(t=><div className="entry" key={t.id}><div><strong>{t.title}</strong><p className="muted small">{t.artists||'—'} · {t.sourceKind==='local'?'Локальный':'Яндекс'}</p></div><div className="catalog-actions">
-        <button disabled={audioBusy||busy} onClick={()=>onPlay(t,shown)}>Слушать</button>
-        <button disabled={busy} onClick={()=>void run(()=>invoke('library_favorite',{id:t.id,favorite:!t.favorite}))}>{t.favorite?'Убрать из избранного':'В избранное'}</button>
-        <button disabled={busy||!target} onClick={()=>void run(()=>invoke('library_playlist_add',{playlist:Number(target),track:t.id}))}>В плейлист</button>
-        <button disabled={busy} onClick={()=>{if(selected!==null)void run(()=>invoke('library_playlist_remove',{playlist:selected,track:t.id}));else if(window.confirm('Удалить запись из библиотеки? Файл не удаляется.'))void run(()=>invoke('library_remove',{id:t.id}));}}>Удалить</button>
-      </div></div>)}
-    </section>
-  </>;
+function PlaylistTile({ p }: { p: Playlist }) {
+  const { openPlaylist } = useApp();
+  return (
+    <button className="tile tile-main" onClick={() => openPlaylist(p)}>
+      <PlaylistArt id={p.id} />
+      <Meta title={p.title} artist={trackCount(p.count)} />
+    </button>
+  );
+}
+export function Playlists() {
+  const { playlists, setModal } = useApp();
+  const [online, setOnline] = useState(false);
+  return (
+    <>
+      <div className="page-title">
+        <h1>Плейлисты</h1>
+        <button className="primary" onClick={() => setModal({ type: 'create' })}>
+          <Plus />
+          Создать
+        </button>
+      </div>
+      <div className="tabs">
+        <button className={!online ? 'selected' : ''} onClick={() => setOnline(false)}>
+          Мои плейлисты
+        </button>
+        <button className={online ? 'selected' : ''} onClick={() => setOnline(true)}>
+          Яндекс Музыка
+        </button>
+      </div>
+      {online ? (
+        <RemotePlaylists />
+      ) : playlists.length ? (
+        <div className="art-grid">
+          {playlists.map((p) => (
+            <PlaylistTile key={p.id} p={p} />
+          ))}
+        </div>
+      ) : (
+        <Empty title="Здесь появятся ваши плейлисты">
+          <button onClick={() => setModal({ type: 'create' })}>Создать плейлист</button>
+        </Empty>
+      )}
+    </>
+  );
+}
+function Collection({ tracks, playlist }: { tracks: LibraryTrack[]; playlist?: number }) {
+  const { player, setModal } = useApp();
+  const [kind, setKind] = useState<'all' | 'local' | 'yandex'>('all');
+  const [sort, setSort] = useState(false);
+  const [search, setSearch] = useState(false);
+  const [query, setQuery] = useState('');
+  const shown = useMemo(() => {
+    const rows = tracks.filter((t) => (kind === 'all' || kind === t.sourceKind) && matches(t, query));
+    return sort ? rows.sort((a, b) => a.title.localeCompare(b.title, 'ru')) : rows;
+  }, [tracks, kind, sort, query]);
+  return (
+    <>
+      <div className="tabs">
+        {(['all', 'local', 'yandex'] as const).map((value, i) => (
+          <button key={value} className={kind === value ? 'selected' : ''} onClick={() => setKind(value)}>
+            {['Все треки', 'На устройстве', 'Яндекс Музыка'][i]}
+          </button>
+        ))}
+        <div className="actions">
+          <Icon
+            label="Слушать список"
+            disabled={!shown.length || player.busy}
+            onClick={() => void player.playQueue(shown[0], shown)}
+          >
+            <Play size={18} />
+          </Icon>
+          <Icon
+            label="Искать в списке"
+            aria-pressed={search}
+            onClick={() => {
+              setSearch(!search);
+              setQuery('');
+            }}
+          >
+            <Search size={19} />
+          </Icon>
+          <Icon label="По названию" aria-pressed={sort} onClick={() => setSort(!sort)}>
+            <ArrowUpDown size={18} />
+          </Icon>
+        </div>
+      </div>
+      {search && <Filter value={query} change={setQuery} />}
+      {shown.length ? (
+        <TrackList items={shown} list={shown} playlist={playlist} />
+      ) : query ? (
+        <Empty title="Ничего не найдено" />
+      ) : (
+        <Empty title={playlist ? 'Плейлист пока пуст' : 'Здесь пока нет треков'}>
+          {playlist ? (
+            <p>Откройте меню трека в библиотеке и выберите «В плейлист».</p>
+          ) : (
+            <button onClick={() => setModal({ type: 'import' })}>Добавить музыку</button>
+          )}
+        </Empty>
+      )}
+    </>
+  );
+}
+export function Library() {
+  const { tracks, playlists, setModal, go } = useApp();
+  return (
+    <>
+      <div className="page-title">
+        <h1>Библиотека</h1>
+        <button className="primary" onClick={() => setModal({ type: 'import' })}>
+          <Plus />
+          Добавить
+        </button>
+      </div>
+      {playlists.length > 0 ? (
+        <Carousel
+          title="Мои плейлисты"
+          extra={
+            <>
+              <Icon label="Все плейлисты" onClick={() => go('playlists')}>
+                <ChevronRight />
+              </Icon>
+              <Icon label="Создать плейлист" onClick={() => setModal({ type: 'create' })}>
+                <Plus />
+              </Icon>
+            </>
+          }
+        >
+          {playlists.map((p) => (
+            <PlaylistTile key={p.id} p={p} />
+          ))}
+        </Carousel>
+      ) : (
+        <div className="section-title">
+          <button className="text-button" onClick={() => go('playlists')}>
+            Плейлисты <ChevronRight />
+          </button>
+          <button onClick={() => setModal({ type: 'create' })}>
+            <Plus />
+            Новый плейлист
+          </button>
+        </div>
+      )}
+      <Collection tracks={tracks} />
+    </>
+  );
+}
+export function PlaylistPage() {
+  const { playlist, go, setModal, version, setError } = useApp();
+  const [items, setItems] = useState<LibraryTrack[]>();
+  useEffect(() => {
+    let live = true;
+    if (playlist)
+      invoke<LibraryTrack[]>('library_list', { playlist: playlist.id })
+        .then((t) => {
+          if (live) setItems(t);
+        })
+        .catch((e) => {
+          if (live) setError(message(e));
+        });
+    return () => {
+      live = false;
+    };
+  }, [playlist?.id, version]);
+  if (!playlist) return <Empty title="Плейлист не найден" />;
+  return (
+    <>
+      <button className="back" onClick={() => go('playlists')}>
+        <ArrowLeft />
+        Плейлисты
+      </button>
+      <div className="album-head">
+        <PlaylistArt id={playlist.id} />
+        <div>
+          <h1>{playlist.title}</h1>
+          <p>{trackCount(playlist.count)} · На устройстве</p>
+          <div className="actions">
+            <button onClick={() => setModal({ type: 'rename', playlist })}>
+              <Pencil />
+              Переименовать
+            </button>
+            <Icon label="Удалить плейлист" onClick={() => setModal({ type: 'delete', playlist })}>
+              <Trash2 size={18} />
+            </Icon>
+          </div>
+        </div>
+      </div>
+      {items ? <Collection tracks={items} playlist={playlist.id} /> : <p>Загрузка…</p>}
+    </>
+  );
+}
+export function Favorites() {
+  const { tracks, go } = useApp();
+  const [online, setOnline] = useState(false);
+  const favs = useMemo(() => tracks.filter((t) => t.favorite), [tracks]);
+  return (
+    <>
+      <div className="page-title">
+        <h1>Избранное</h1>
+      </div>
+      <div className="tabs">
+        <button className={!online ? 'selected' : ''} onClick={() => setOnline(false)}>
+          Из библиотеки
+        </button>
+        <button className={online ? 'selected' : ''} onClick={() => setOnline(true)}>
+          Яндекс Музыка
+        </button>
+      </div>
+      {online ? (
+        <RemoteFavorites />
+      ) : favs.length ? (
+        <TrackList items={favs} list={favs} />
+      ) : (
+        <Empty title="Сохраните любимые треки">
+          <p>Отметьте трек сердцем в библиотеке.</p>
+          <button onClick={() => go('library')}>К библиотеке</button>
+        </Empty>
+      )}
+    </>
+  );
+}
+export function RepeatIcon({ disabled = false }: { disabled?: boolean }) {
+  const { player: p } = useApp();
+  const mode = p.queue.repeatMode;
+  return (
+    <Icon
+      label={'Повтор: ' + { off: 'выкл.', all: 'все', one: 'один' }[mode]}
+      aria-pressed={!disabled && mode !== 'off'}
+      disabled={disabled || p.busy || !!p.external}
+      onClick={() => void p.editQueue(false)}
+    >
+      {mode === 'one' ? <Repeat1 size={19} /> : <Repeat size={19} />}
+    </Icon>
+  );
+}
+export function ShuffleIcon({ disabled = false }: { disabled?: boolean }) {
+  const { player: p } = useApp();
+  return (
+    <Icon
+      label="Перемешать очередь"
+      disabled={disabled || p.busy || p.queue.tracks.length < 2 || !!p.external}
+      onClick={() => void p.editQueue(true)}
+    >
+      <Shuffle size={18} />
+    </Icon>
+  );
+}
+export function Queue() {
+  const { player: p, go } = useApp();
+  const [wave, setWave] = useState(!!p.waveRun);
+  const tracks = p.queue.tracks;
+  return (
+    <>
+      <div className="page-title">
+        <h1>Очередь</h1>
+        {!wave && tracks.length > 0 && (
+          <div className="actions">
+            <ShuffleIcon />
+            <RepeatIcon />
+            <button
+              className="primary"
+              disabled={p.busy}
+              onClick={() => p.selected && void p.playQueue(p.selected)}
+            >
+              <Play className="solid" />
+              Продолжить очередь
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="tabs">
+        <button className={!wave ? 'selected' : ''} onClick={() => setWave(false)}>
+          Из библиотеки · {tracks.length}
+        </button>
+        <button className={wave ? 'selected' : ''} onClick={() => setWave(true)}>
+          Моя волна
+        </button>
+      </div>
+      {wave ? (
+        p.radio ? (
+          <>
+            <TrackList items={p.radio.tracks} />
+            <button className="show-more" disabled={p.busy} onClick={() => void p.loadRadio('more')}>
+              Ещё рекомендации
+            </button>
+          </>
+        ) : (
+          <Empty title="Волна ещё не запущена">
+            <button onClick={() => go('wave')}>К моей волне</button>
+          </Empty>
+        )
+      ) : tracks.length ? (
+        <TrackList items={tracks} queue />
+      ) : (
+        <Empty title="Очередь пуста">
+          <p>Запустите трек или плейлист из библиотеки.</p>
+          <button onClick={() => go('library')}>Открыть библиотеку</button>
+        </Empty>
+      )}
+    </>
+  );
 }

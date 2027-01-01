@@ -1,75 +1,151 @@
-import {useEffect,useRef} from 'react';
-import {invoke} from '@tauri-apps/api/core';
-import {TrackCover} from './TrackCover';
+import { useEffect, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 
-type Props={attempt:number;playing:boolean;accent:string;cover?:string|null;title:string;artist:string;onToggle:()=>void;canToggle:boolean};
-export function RadialVisualizer({attempt,playing,accent,cover,title,artist,onToggle,canToggle}:Props){
-  const canvas=useRef<HTMLCanvasElement>(null);
-  useEffect(()=>{
-    const el=canvas.current;if(!el)return;
-    const context=el.getContext('2d');if(!context)return;
-    const ctx:CanvasRenderingContext2D=context;
-    let live=true,visible=true,pending=false,level=0,smooth=0,frame=0,last=0;
-    const history=new Float32Array(72);
-    let cursor=0,phase=0,width=0,height=0,ratio=1;
-    const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const resize=new ResizeObserver(()=>{
-      const rect=el.getBoundingClientRect();ratio=Math.min(window.devicePixelRatio||1,2);
-      width=rect.width;height=rect.height;
-      el.width=Math.max(1,Math.round(width*ratio));el.height=Math.max(1,Math.round(height*ratio));
-      ctx.setTransform(ratio,0,0,ratio,0,0);
-    });resize.observe(el);
-    const intersection=new IntersectionObserver(entries=>{visible=!!entries[0]?.isIntersecting;});
-    intersection.observe(el);
-    const timer=window.setInterval(()=>{
-      if(!playing||!visible||document.hidden){level=0;return;}
-      if(pending)return;
-      pending=true;
-      void invoke<number>('bass_level',{attempt}).then(v=>{if(live)level=Number.isFinite(v)?Math.min(1,Math.max(0,v*3)):0;})
-        .catch(()=>{if(live)level=0;}).finally(()=>{pending=false;});
-    },50);
-    function draw(now:number){
-      if(!live)return;
-      frame=requestAnimationFrame(draw);
-      if(!visible||document.hidden||now-last<(reduced?100:33))return;
-      const dt=last?Math.min((now-last)/1000,0.12):0.033;last=now;
-      const target=playing?level:0;
-      const speed=target>smooth?18:5;
-      smooth+=(target-smooth)*(1-Math.exp(-dt*speed));
-      if(!playing&&smooth<0.003)smooth=0;
-      if(!reduced){cursor=(cursor+1)%history.length;history[cursor]=smooth;phase+=dt*(0.6+smooth*1.1);}
-      ctx.clearRect(0,0,width,height);
-      const cx=width/2,cy=height/2,outer=Math.min(width,height)*0.46;
-      if(outer<12)return;
-      const inner=outer*0.35;
-      ctx.lineJoin='round';
-      for(let ring=0;ring<12;ring++){
-        const fraction=ring/11;
-        const delayed=reduced?smooth:history[(cursor-ring*5+history.length)%history.length];
-        const radius=inner+(outer-inner)*fraction;
-        const strength=delayed*(outer*0.075)*(1-fraction*0.55);
-        ctx.beginPath();
-        for(let i=0;i<=120;i++){
-          const a=i/120*Math.PI*2;
-          const wobble=(Math.sin(a*5+phase*2-fraction*5)+0.5*Math.sin(a*9-phase-fraction*8)+0.25*Math.sin(a*13+phase*0.7))*strength;
-          const r=radius+wobble;
-          const x=cx+Math.cos(a)*r,y=cy+Math.sin(a)*r;
-          if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+const TAU = 2 * Math.PI;
+const { sin, cos, pow } = Math;
+const samples = 256;
+const directions = Array.from({ length: samples }, (_, i) => {
+  const angle = (i * TAU) / samples;
+  return { angle, x: cos(angle), y: sin(angle) };
+});
+const spray = Array.from({ length: 460 }, () => [
+  Math.random() * TAU,
+  Math.random(),
+  Math.random(),
+  Math.random(),
+]);
+
+// Geometry only. Every displacement is scaled by a delayed PCM meter sample.
+function swell(u: number, k: number, t: number) {
+  const low =
+    sin(3 * u + t * 0.66 - 5 * k) + 0.7 * sin(6 * u - 1.6 * t + 4 * k) + 0.33 * cos(10 * u - 9 * k + t);
+  const chop = sin(14 * u - 2 * t + 3.1 * low + 5 * k) + 0.68 * sin(23 * u + 1.6 * t - 9 * k + low);
+  const foam =
+    sin(32 * u + 2.7 * chop + low - 3.1 * t + 9 * k) + 0.44 * sin(60 * u - 7 * k + 3 * low + 5 * t);
+  return low * 11 + chop * 5.7 + foam * 2.7;
+}
+
+export function RadialVisualizer({
+  attempt,
+  playing,
+  accent,
+  large = false,
+}: {
+  attempt: number;
+  playing: boolean;
+  accent: string;
+  large?: boolean;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const el = canvas.current;
+    const ctx = el?.getContext('2d');
+    if (!el || !ctx) return;
+    const motion = matchMedia('(prefers-reduced-motion: reduce)');
+    const size = large ? 460 : 296,
+      inner = large ? 103 : 42,
+      extent = large ? 83 : 69;
+    const history = new Float32Array(34);
+    let frame = 0,
+      last = 0,
+      phase = 0,
+      smooth = 0,
+      level = 0,
+      visible = false,
+      pending = false,
+      disposed = false;
+    el.width = el.height = size * 2;
+    ctx.setTransform(2, 0, 0, 2, size, size);
+    ctx.lineJoin = 'round';
+    ctx.globalCompositeOperation = 'lighter';
+    function paint(c: CanvasRenderingContext2D) {
+      c.clearRect(-size / 2, -size / 2, size, size);
+      if (!playing) return;
+      for (let j = 0; j < history.length; j++) {
+        const k = j / (history.length - 1),
+          e = history[j];
+        if (e < 0.006) continue;
+        const flow = k * 1.4 - phase * 0.66,
+          crest = pow(0.5 + 0.5 * cos(flow * TAU), 4);
+        const amp = pow(Math.max(0, sin(k * Math.PI)), 0.65) * e;
+        const base = inner + k * extent;
+        c.beginPath();
+        for (let i = 0; i < samples; i++) {
+          const { x, y, angle } = directions[i];
+          const delta = swell(angle, k, phase) * (large ? 1.22 : 0.86) + 9 * sin(flow * TAU + angle * 3);
+          const r = Math.max(inner * 0.94, base + amp * delta);
+          if (i === 0) c.moveTo(x * r, y * r);
+          else c.lineTo(x * r, y * r);
         }
-        ctx.closePath();ctx.strokeStyle=accent;ctx.globalAlpha=(0.10+delayed*0.58)*(1-fraction*0.55);
-        ctx.lineWidth=0.8+delayed*1.7;ctx.stroke();
+        c.closePath();
+        c.strokeStyle = j % 9 === 1 ? '#ffc8ed' : crest > 0.55 ? '#dfedff' : accent;
+        c.lineWidth = 0.55 + crest * 0.48;
+        c.globalAlpha = Math.min(0.75, e * 0.36 * (1 - pow(k, 2.4)) * (0.88 + 0.84 * crest));
+        c.stroke();
       }
-      ctx.globalAlpha=1;
+      if (motion.matches) return;
+      c.fillStyle = '#efeaff';
+      for (const [u, k, x, h] of spray) {
+        const f = (k + phase * 0.115) % 1,
+          angle = u + 0.05 * sin(2 * phase + h * 13 + 2 * f);
+        const e = history[Math.floor(f * history.length)];
+        if (e < 0.04) continue;
+        const r = inner + extent * f * 1.32 + swell(angle, f, phase) * e * (0.5 + h * 0.35);
+        if (r < inner + 2 || r >= size / 2 - 2) continue;
+        c.globalAlpha =
+          Math.min(0.92, (size / 2 - 2 - r) / 23) * e * (0.4 + 0.6 * sin(h * 53 + 2.4 * phase) ** 2);
+        const dot = 0.65 + x * x * 1.4;
+        c.fillRect(r * cos(angle), r * sin(angle), dot, dot);
+      }
     }
-    frame=requestAnimationFrame(draw);
-    return()=>{live=false;cancelAnimationFrame(frame);clearInterval(timer);resize.disconnect();intersection.disconnect();};
-  },[attempt,playing,accent]);
-  return <section className="radial-visualizer" aria-label="Круговой визуализатор басов">
-    <div className="radial-stage"><canvas ref={canvas} aria-hidden="true"/>
-      <button className="radial-center" onClick={onToggle} disabled={!canToggle} aria-label={playing?'Пауза':'Воспроизвести'}>
-        <TrackCover url={cover} className="cover radial-cover"/><span className="radial-play">{playing?'Ⅱ':'▶'}</span>
-      </button>
-    </div>
-    <div className="radial-caption"><strong>{title||'Выберите композицию'}</strong><span className="muted">{artist||'Волны реагируют на басы нативного проигрывателя'}</span></div>
-  </section>;
+    const draw = (now: number) => {
+      if (disposed || !visible || document.hidden || !playing) return;
+      frame = requestAnimationFrame(draw);
+      if (now - last < (motion.matches ? 100 : 32)) return;
+      const dt = Math.min(0.08, (now - last) / 1000);
+      last = now;
+      smooth += (level - smooth) * (1 - Math.exp(-dt * (level > smooth ? 19 : 5)));
+      if (motion.matches) history.fill(smooth);
+      else {
+        history.copyWithin(1, 0, -1);
+        history[0] = smooth;
+        phase += dt * (0.6 + smooth);
+      }
+      paint(ctx);
+    };
+    function resume() {
+      cancelAnimationFrame(frame);
+      if (visible && !document.hidden && playing) frame = requestAnimationFrame(draw);
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      resume();
+    });
+    observer.observe(el);
+    document.addEventListener('visibilitychange', resume);
+    const poll = playing
+      ? window.setInterval(() => {
+          if (!visible || document.hidden || pending) return;
+          pending = true;
+          void invoke<number>('bass_level', { attempt })
+            .then((v) => {
+              level = Number.isFinite(v) ? Math.min(1, Math.max(0, v * 3.6)) : 0;
+            })
+            .catch(() => {
+              level = 0;
+            })
+            .finally(() => {
+              pending = false;
+            });
+        }, 50)
+      : undefined;
+    return () => {
+      disposed = true;
+      clearInterval(poll);
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [attempt, playing, accent, large]);
+  return <canvas aria-label="Круговой визуализатор басов" className="sea" ref={canvas} />;
 }
