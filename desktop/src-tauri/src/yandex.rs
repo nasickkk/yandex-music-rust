@@ -1,5 +1,7 @@
 use serde::Serialize;
-use crate::audio::{AudioState, AudioStatus};
+use crate::audio::{Action, AudioState, AudioStatus};
+use playback_core::{Wave, Source, Recommendation, EndReason};
+use crate::store::Store;
 use tauri::State;
 use tokio::sync::Mutex;
 use ya_music::{AccessToken, Client, SearchScope, Track, Account};
@@ -18,7 +20,12 @@ struct RadioCursor {
     client: Client,
     session_id: String,
     seen: std::collections::VecDeque<String>,
+    wave: Wave,
+    pending: std::collections::VecDeque<CatalogTrack>,
+    playing: Option<WavePlaying>,
 }
+
+struct WavePlaying { core_attempt: u64, engine_attempt: u64 }
 
 const MAX_SEEN: usize = 1000;
 
@@ -45,7 +52,7 @@ impl From<Account> for Profile {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogTrack {
     id: String,
@@ -199,14 +206,18 @@ pub struct RadioPage {
 }
 
 fn radio_page(cursor: &mut RadioCursor, generation: u64, batch: ya_music::WaveBatch) -> RadioPage {
-    let tracks = batch.tracks.into_iter()
+    let tracks: Vec<CatalogTrack> = batch.tracks.into_iter()
         .filter(|t| remember(&mut cursor.seen, &t.id))
         .map(Into::into).collect();
+    for track in &tracks {
+        cursor.wave.enqueue(Recommendation { session_id: cursor.session_id.clone(), batch_id: batch.batch_id.clone(), track_id: track.id.clone() });
+        cursor.pending.push_back(track.clone());
+    }
     RadioPage { generation, batch_id: batch.batch_id, tracks }
 }
 
 #[tauri::command]
-pub async fn yandex_wave_start(state: State<'_, YandexState>) -> Result<RadioPage, String> {
+pub async fn yandex_wave_start(state: State<'_, YandexState>, audio: State<'_, AudioState>) -> Result<RadioPage, String> {
     let mut guard = state.0.lock().await;
     let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
     let c = client(&token)?;
@@ -216,7 +227,8 @@ pub async fn yandex_wave_start(state: State<'_, YandexState>) -> Result<RadioPag
         .await.map_err(|_| "Истекло время запуска Моей волны".to_string())?
         .map_err(api_error)?;
     let generation = guard.generation.checked_add(1).ok_or("Перезапустите приложение")?;
-    let mut cursor = RadioCursor { client: c, session_id: session.id, seen: Default::default() };
+    stop_remote(audio.inner()).await?;
+    let mut cursor = RadioCursor { client: c, wave: Wave::new(session.id.clone()), session_id: session.id, seen: Default::default(), pending: Default::default(), playing: None };
     let page = radio_page(&mut cursor, generation, session.batch);
     guard.generation = generation;
     guard.cursor = Some(cursor);
@@ -228,6 +240,7 @@ pub async fn yandex_wave_more(generation: u64, state: State<'_, YandexState>) ->
     let mut guard = state.0.lock().await;
     if generation != guard.generation { return Err("Радиосессия изменилась".into()); }
     let cursor = guard.cursor.as_mut().ok_or("Запустите Мою волну заново")?;
+    if cursor.pending.len() >= 500 { return Err("Очередь уже заполнена. Прослушайте рекомендации.".into()); }
     // The list contains delivered original IDs, not fabricated listening history.
     let delivered: Vec<String> = cursor.seen.iter().cloned().collect();
     let result = tokio::time::timeout(std::time::Duration::from_secs(20),
@@ -297,8 +310,14 @@ pub async fn yandex_play_track(track_id: String, state: State<'_, YandexState>, 
     let _guard = state.0.lock().await;
     let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
     let c = client(&token)?;
+    let (_, revision) = audio_snapshot(audio.inner()).await?;
+    let bytes = load_remote(&c, &track_id).await?;
+    play_source(audio.inner(), revision, Prepared::Memory(bytes)).await
+}
+
+async fn load_remote(c: &Client, track_id: &str) -> Result<Vec<u8>, String> {
     let playback = tokio::time::timeout(std::time::Duration::from_secs(20),
-        c.playback(&track_id, ya_music::StreamQuality::Standard))
+        c.playback(track_id, ya_music::StreamQuality::Standard))
         .await.map_err(|_| "Истекло время проверки доступа".to_string())?
         .map_err(api_error)?;
     let status = access_status(playback.access, playback.stream.as_ref());
@@ -306,16 +325,172 @@ pub async fn yandex_play_track(track_id: String, state: State<'_, YandexState>, 
         return Err("Полный незашифрованный поток недоступен для этого аккаунта или трека".into());
     }
     let stream = playback.stream.ok_or("Аудиопоток недоступен")?;
-    let bytes = crate::network_audio::fetch(&stream.url).await?;
-    let audio = std::sync::Arc::clone(audio.inner());
+    crate::network_audio::fetch(&stream.url).await
+}
+
+enum Prepared { Memory(Vec<u8>), Local(String) }
+
+async fn audio_snapshot(audio: &AudioState) -> Result<(AudioStatus, u64), String> {
+    let audio = std::sync::Arc::clone(audio);
     tauri::async_runtime::spawn_blocking(move || {
-        audio.lock().map_err(|_| "Ошибка аудиодвижка".to_string())?.play_memory(bytes)
+        let mut c = audio.lock().map_err(|_| "Ошибка аудиодвижка".to_string())?;
+        let revision = c.intent_revision();
+        Ok((c.execute(Action::Status)?, revision))
     }).await.map_err(|_| "Ошибка аудиодвижка".to_string())?
+}
+
+async fn play_source(audio: &AudioState, revision: u64, source: Prepared) -> Result<AudioStatus, String> {
+    let audio = std::sync::Arc::clone(audio);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = audio.lock().map_err(|_| "Ошибка аудиодвижка".to_string())?;
+        if c.intent_revision() != revision { return Err("Команда воспроизведения отменена".into()); }
+        match source {
+            Prepared::Memory(bytes) => c.play_memory(bytes),
+            Prepared::Local(path) => c.play_wave_local(path),
+        }
+    }).await.map_err(|_| "Ошибка аудиодвижка".to_string())?
+}
+
+// Automatic callbacks require the exact engine attempt and a genuine ended state.
+// Explicit continuation without an attempt is allowed only after playback stopped or changed.
+fn finish_reason(active: Option<u64>, expected: Option<u64>, observed: u64, phase: &str, skip: bool)
+    -> Result<Option<EndReason>, String>
+{
+    if let Some(expected) = expected {
+        if active != Some(expected) || observed != expected {
+            return Err("Устаревшая попытка воспроизведения".into());
+        }
+        if phase == "ended" { return Ok(Some(EndReason::Finished)); }
+        if skip && matches!(phase, "playing" | "paused") { return Ok(Some(EndReason::Skipped)); }
+        return Err("Текущий трек ещё не завершён или остановлен".into());
+    }
+    if skip { return Err("Для пропуска требуется активная попытка".into()); }
+    match active {
+        None => Ok(None),
+        Some(a) if a == observed && matches!(phase, "playing" | "paused") =>
+            Err("Моя волна уже воспроизводится".into()),
+        Some(a) if a == observed && phase == "ended" => Ok(Some(EndReason::Finished)),
+        Some(_) => Ok(Some(EndReason::Skipped)),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveNext {
+    generation: u64,
+    batch_id: String,
+    track: CatalogTrack,
+    source: &'static str,
+    audio: AudioStatus,
+    notice: Option<String>,
+}
+
+#[tauri::command]
+pub async fn yandex_wave_next(
+    generation: u64, expected_attempt: Option<u64>, skip: bool,
+    state: State<'_, YandexState>, audio: State<'_, AudioState>,
+    db: State<'_, std::sync::Mutex<Store>>,
+) -> Result<WaveNext, String> {
+    let mut guard = state.0.lock().await;
+    if generation != guard.generation { return Err("Радиосессия изменилась".into()); }
+    let cursor = guard.cursor.as_mut().ok_or("Запустите Мою волну заново")?;
+    let (observed, revision) = audio_snapshot(audio.inner()).await?;
+    let reason = finish_reason(cursor.playing.as_ref().map(|p| p.engine_attempt),
+        expected_attempt, observed.attempt, observed.phase, skip)?;
+    if skip && reason == Some(EndReason::Skipped) {
+        let shared = std::sync::Arc::clone(audio.inner());
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut c = shared.lock().map_err(|_| "Ошибка аудиодвижка".to_string())?;
+            if c.intent_revision() != revision { return Err("Команда отменена".to_string()); }
+            c.execute(Action::Stop).map(|_| ())
+        }).await.map_err(|_| "Ошибка аудиодвижка".to_string())??;
+    }
+    if let Some(reason) = reason {
+        if let Some(previous) = cursor.playing.take() {
+            cursor.wave.finish(previous.core_attempt, reason);
+        }
+    }
+
+    if cursor.pending.is_empty() {
+        let delivered: Vec<String> = cursor.seen.iter().cloned().collect();
+        let batch = tokio::time::timeout(std::time::Duration::from_secs(20),
+            cursor.client.radio_batch(&cursor.session_id, &delivered))
+            .await.map_err(|_| "Истекло время загрузки рекомендаций".to_string())?
+            .map_err(api_error)?;
+        radio_page(cursor, generation, batch);
+    }
+    let next = cursor.pending.front().ok_or("Новых рекомендаций нет. Попробуйте продолжить позже.")?;
+    // Resolve the mapping immediately before each track; edits need no session restart.
+    let replacement = {
+        let db = db.inner().lock().map_err(|_| "Ошибка базы данных".to_string())?;
+        db.get(&next.id)?
+    }.map(|r| r.source()).transpose()?;
+    cursor.wave.unbind(&next.id);
+    let mut notice = None;
+    if let Some(source) = replacement {
+        match &source {
+            Source::YouTube { .. } => notice = Some("YouTube-плеер ещё не подключён: выбран оригинал.".into()),
+            Source::Local { path } if !std::path::Path::new(path).is_file() =>
+                notice = Some("Локальная версия недоступна: выбран оригинал.".into()),
+            _ => {}
+        }
+        cursor.wave.bind(next.id.clone(), source);
+    }
+    let mut plan = cursor.wave.start_next(|source| match source {
+        Source::Local { path } => std::path::Path::new(path).is_file(),
+        Source::Yandex { .. } => true,
+        Source::YouTube { .. } => false,
+    }).ok_or("Очередь радиосессии занята")?;
+    let track = cursor.pending.pop_front().ok_or("Очередь радиосессии повреждена")?;
+    let mut actual = "yandex";
+    let result = if let Source::Local { path } = &plan.source {
+        match play_source(audio.inner(), revision, Prepared::Local(path.clone())).await {
+            Ok(status) => { actual = "local"; Ok(status) }
+            Err(_) => {
+                notice = Some("Не удалось воспроизвести локальную версию: выбран оригинал.".into());
+                plan = cursor.wave.fallback(plan.attempt).ok_or("Не удалось выбрать оригинал")?;
+                match load_remote(&cursor.client, &plan.original.track_id).await {
+                    Ok(bytes) => play_source(audio.inner(), revision, Prepared::Memory(bytes)).await,
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    } else {
+        match load_remote(&cursor.client, &plan.original.track_id).await {
+            Ok(bytes) => play_source(audio.inner(), revision, Prepared::Memory(bytes)).await,
+            Err(e) => Err(e),
+        }
+    };
+    match result {
+        Ok(audio) => {
+            cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt });
+            Ok(WaveNext { generation, batch_id: plan.original.batch_id, track, source: actual, audio, notice })
+        }
+        Err(e) => {
+            cursor.wave.finish(plan.attempt, EndReason::Failed);
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auto_advance_requires_matching_completed_attempt() {
+        assert_eq!(finish_reason(Some(7), Some(7), 7, "ended", false).unwrap(), Some(EndReason::Finished));
+        assert!(finish_reason(Some(8), Some(7), 8, "ended", false).is_err());
+        assert!(finish_reason(Some(7), Some(7), 7, "playing", false).is_err());
+        assert!(finish_reason(Some(7), Some(7), 8, "ended", false).is_err());
+        assert!(finish_reason(Some(7), Some(7), 7, "idle", false).is_err());
+    }
+    #[test]
+    fn explicit_skip_and_resume_do_not_claim_false_completion() {
+        assert_eq!(finish_reason(Some(7), Some(7), 7, "paused", true).unwrap(), Some(EndReason::Skipped));
+        assert_eq!(finish_reason(Some(7), None, 8, "playing", false).unwrap(), Some(EndReason::Skipped));
+        assert!(finish_reason(Some(7), None, 7, "playing", false).is_err());
+        assert_eq!(finish_reason(None, None, 0, "idle", false).unwrap(), None);
+    }
     #[test]
     fn delivered_ids_are_deduplicated_and_bounded() {
         let mut ids = std::collections::VecDeque::new();
