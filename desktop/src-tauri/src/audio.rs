@@ -1,4 +1,4 @@
-use native_audio::{Command, Engine, Phase, Snapshot};
+use native_audio::{Command, Engine, Phase, Snapshot, equalizer::{EqConfig, EqControl}};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 use tauri::State;
@@ -6,6 +6,7 @@ use tauri::State;
 #[derive(Default)]
 pub struct Controller {
     engine: Option<Engine>,
+    eq: EqControl,
     attempt: u64,
     remote: bool,
     intent_revision: u64,
@@ -51,6 +52,10 @@ impl From<Snapshot> for AudioStatus {
 }
 
 impl Controller {
+    pub(crate) fn set_eq(&self, config: EqConfig) -> Result<(), String> {
+        self.eq.set(config)
+    }
+
     pub(crate) fn reserve_external(&mut self, ticket: playback_core::external::Ticket, revision: u64) -> Result<AudioStatus, String> {
         if self.external.is_some() || self.intent_revision != revision { return Err("Другой источник уже занят".into()); }
         let status = self.execute(Action::Stop)?;
@@ -73,7 +78,7 @@ impl Controller {
 
     pub(crate) fn play_memory(&mut self, bytes: Vec<u8>) -> Result<AudioStatus, String> {
         if self.external.is_some() { return Err("Сначала закройте YouTube-плеер".into()); }
-        if self.engine.is_none() { self.engine = Some(Engine::spawn()?); }
+        if self.engine.is_none() { self.engine = Some(Engine::spawn_with_eq(self.eq.clone())?); }
         self.attempt = self.attempt.checked_add(1).ok_or("Слишком много попыток")?;
         let result = self.engine.as_ref().ok_or("Аудиодвижок недоступен")?
             .request(Command::PlayMemory { attempt: self.attempt, bytes })?;
@@ -96,7 +101,7 @@ impl Controller {
                     return Err("Выбранный аудиофайл недоступен".into());
                 }
                 if self.engine.is_none() {
-                    self.engine = Some(Engine::spawn()?);
+                    self.engine = Some(Engine::spawn_with_eq(self.eq.clone())?);
                 }
                 self.attempt = self.attempt.checked_add(1).ok_or("Слишком много попыток")?;
                 Command::Play { attempt: self.attempt, path }
