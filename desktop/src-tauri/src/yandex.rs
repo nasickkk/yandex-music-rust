@@ -1,6 +1,7 @@
 use serde::Serialize;
 use crate::audio::{Action, AudioState, AudioStatus};
 use playback_core::{Wave, Source, Recommendation, EndReason};
+use playback_core::external::{ExternalAttempt, Ticket, Event, Effect};
 use crate::store::Store;
 use tauri::State;
 use tokio::sync::Mutex;
@@ -23,9 +24,11 @@ struct RadioCursor {
     wave: Wave,
     pending: std::collections::VecDeque<CatalogTrack>,
     playing: Option<WavePlaying>,
+    external: Option<ExternalPlaying>,
 }
 
 struct WavePlaying { core_attempt: u64, engine_attempt: u64 }
+struct ExternalPlaying { bridge: ExternalAttempt, track: CatalogTrack, revision: u64 }
 
 const MAX_SEEN: usize = 1000;
 
@@ -228,7 +231,7 @@ pub async fn yandex_wave_start(state: State<'_, YandexState>, audio: State<'_, A
         .map_err(api_error)?;
     let generation = guard.generation.checked_add(1).ok_or("Перезапустите приложение")?;
     stop_remote(audio.inner()).await?;
-    let mut cursor = RadioCursor { client: c, wave: Wave::new(session.id.clone()), session_id: session.id, seen: Default::default(), pending: Default::default(), playing: None };
+    let mut cursor = RadioCursor { client: c, wave: Wave::new(session.id.clone()), session_id: session.id, seen: Default::default(), pending: Default::default(), playing: None, external: None };
     let page = radio_page(&mut cursor, generation, session.batch);
     guard.generation = generation;
     guard.cursor = Some(cursor);
@@ -383,7 +386,12 @@ pub struct WaveNext {
     source: &'static str,
     audio: AudioStatus,
     notice: Option<String>,
+    external: Option<ExternalView>,
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalView { generation: u64, attempt: u64, video_id: String, url: String }
 
 #[tauri::command]
 pub async fn yandex_wave_next(
@@ -394,6 +402,7 @@ pub async fn yandex_wave_next(
     let mut guard = state.0.lock().await;
     if generation != guard.generation { return Err("Радиосессия изменилась".into()); }
     let cursor = guard.cursor.as_mut().ok_or("Запустите Мою волну заново")?;
+    if cursor.external.is_some() { return Err("Сначала завершите внешний источник".into()); }
     let (observed, revision) = audio_snapshot(audio.inner()).await?;
     let reason = finish_reason(cursor.playing.as_ref().map(|p| p.engine_attempt),
         expected_attempt, observed.attempt, observed.phase, skip)?;
@@ -427,9 +436,19 @@ pub async fn yandex_wave_next(
     }.map(|r| r.source()).transpose()?;
     cursor.wave.unbind(&next.id);
     let mut notice = None;
+    let mut youtube_url = None;
     if let Some(source) = replacement {
         match &source {
-            Source::YouTube { .. } => notice = Some("YouTube-плеер ещё не подключён: выбран оригинал.".into()),
+            Source::YouTube { video_id } => {
+                if let Some(url) = crate::youtube::configured_player() {
+                    match crate::youtube::youtube_check(video_id.clone()).await {
+                        Ok(check) if check.eligible => youtube_url = Some(url),
+                        _ => notice = Some("YouTube-видео не прошло проверку: выбран оригинал.".into()),
+                    }
+                } else {
+                    notice = Some("YouTube-плеер не настроен: выбран оригинал.".into());
+                }
+            }
             Source::Local { path } if !std::path::Path::new(path).is_file() =>
                 notice = Some("Локальная версия недоступна: выбран оригинал.".into()),
             _ => {}
@@ -439,9 +458,27 @@ pub async fn yandex_wave_next(
     let mut plan = cursor.wave.start_next(|source| match source {
         Source::Local { path } => std::path::Path::new(path).is_file(),
         Source::Yandex { .. } => true,
-        Source::YouTube { .. } => false,
+        Source::YouTube { .. } => youtube_url.is_some(),
     }).ok_or("Очередь радиосессии занята")?;
     let track = cursor.pending.pop_front().ok_or("Очередь радиосессии повреждена")?;
+    if let Source::YouTube { video_id } = &plan.source {
+        let ticket = Ticket { generation, attempt: plan.attempt };
+        let shared = std::sync::Arc::clone(audio.inner());
+        let stopped = tauri::async_runtime::spawn_blocking(move || {
+            shared.lock().map_err(|_| "Ошибка аудиодвижка".to_string())?.reserve_external(ticket, revision)
+        }).await.map_err(|_| "Ошибка аудиодвижка".to_string())?;
+        let stopped = match stopped {
+            Ok(status) => status,
+            Err(e) => { cursor.wave.finish(plan.attempt, EndReason::Failed); return Err(e); }
+        };
+        let bridge = ExternalAttempt::new(generation, &plan, stopped.phase == "idle")
+            .expect("validated external plan and stopped native player");
+        cursor.external = Some(ExternalPlaying { bridge, track: track.clone(), revision });
+        return Ok(WaveNext { generation, batch_id: plan.original.batch_id.clone(), track,
+            source: "youtube", audio: stopped, notice,
+            external: Some(ExternalView { generation, attempt: plan.attempt,
+                video_id: video_id.clone(), url: youtube_url.expect("validated configured origin") }) });
+    }
     let mut actual = "yandex";
     let result = if let Source::Local { path } = &plan.source {
         match play_source(audio.inner(), revision, Prepared::Local(path.clone())).await {
@@ -464,11 +501,72 @@ pub async fn yandex_wave_next(
     match result {
         Ok(audio) => {
             cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt });
-            Ok(WaveNext { generation, batch_id: plan.original.batch_id, track, source: actual, audio, notice })
+            Ok(WaveNext { generation, batch_id: plan.original.batch_id, track, source: actual, audio, notice, external: None })
         }
         Err(e) => {
             cursor.wave.finish(plan.attempt, EndReason::Failed);
             Err(e)
+        }
+    }
+}
+
+
+#[derive(Serialize)]
+struct ExternalReply {
+    effect: &'static str,
+    next: Option<WaveNext>,
+}
+
+#[tauri::command]
+pub async fn yandex_wave_external_event(
+    generation: u64, attempt: u64, event: String,
+    state: State<'_, YandexState>, audio: State<'_, AudioState>,
+) -> Result<ExternalReply, String> {
+    let mut guard = state.0.lock().await;
+    if generation != guard.generation { return Err("Радиосессия изменилась".into()); }
+    let cursor = guard.cursor.as_mut().ok_or("Радиосессия завершена")?;
+    let external = cursor.external.as_mut().ok_or("Внешний источник уже закрыт")?;
+    let ticket = Ticket { generation, attempt };
+    if external.bridge.ticket() != ticket { return Err("Устаревшее событие YouTube".into()); }
+    let event = match event.as_str() {
+        "Ready" => Event::Ready, "Playing" => Event::Playing, "Paused" => Event::Paused,
+        "AutoplayBlocked" => Event::AutoplayBlocked, "Hidden" => Event::Hidden,
+        "Ended" => Event::Ended, "Error" => Event::Error, "Skip" => Event::Skip,
+        "Closed" => Event::Closed, _ => return Err("Неизвестное событие YouTube".into()),
+    };
+    let effect = external.bridge.event(ticket, event);
+    let response = |effect| Ok(ExternalReply { effect, next: None });
+    match effect {
+        Effect::None => response("none"),
+        Effect::ShowManualPlay => response("manual"),
+        Effect::Pause => response("pause"),
+        Effect::ClosePlayer => response("close"),
+        Effect::Advance(_) | Effect::Fallback => {
+            // Only the trusted main UI may send Closed, after removing its iframe.
+            let shared = std::sync::Arc::clone(audio.inner());
+            tauri::async_runtime::spawn_blocking(move || {
+                shared.lock().map_err(|_| "Ошибка аудиодвижка".to_string())?.release_external(ticket)
+            }).await.map_err(|_| "Ошибка аудиодвижка".to_string())??;
+            let external = cursor.external.take().ok_or("Внешний источник уже закрыт")?;
+            if !external.bridge.apply(generation, &mut cursor.wave, effect) {
+                return Err("Устаревший внешний источник".into());
+            }
+            if matches!(effect, Effect::Advance(_)) { return response("advance"); }
+            let plan = cursor.wave.current().cloned().ok_or("Исходный трек потерян")?;
+            let result = match load_remote(&cursor.client, &plan.original.track_id).await {
+                Ok(bytes) => play_source(audio.inner(), external.revision, Prepared::Memory(bytes)).await,
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(audio) => {
+                    cursor.playing = Some(WavePlaying { core_attempt: plan.attempt, engine_attempt: audio.attempt });
+                    Ok(ExternalReply { effect: "fallback", next: Some(WaveNext {
+                        generation, batch_id: plan.original.batch_id, track: external.track,
+                        source: "yandex", audio, notice: Some("YouTube недоступен: воспроизводится оригинал.".into()), external: None
+                    }) })
+                }
+                Err(e) => { cursor.wave.finish(plan.attempt, EndReason::Failed); Err(e) }
+            }
         }
     }
 }
