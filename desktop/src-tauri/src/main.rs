@@ -3,6 +3,7 @@
 mod store;
 mod audio;
 mod yandex;
+mod youtube;
 mod network_audio;
 use std::sync::Mutex;
 use store::{Replacement, Store};
@@ -37,7 +38,7 @@ fn main() {
             app.manage(yandex::YandexState::default());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_replacements, save_replacement, remove_replacement, audio::audio_command, yandex::yandex_login, yandex::yandex_profile, yandex::yandex_logout, yandex::yandex_search, yandex::yandex_wave_start, yandex::yandex_wave_more, yandex::yandex_playback_check, yandex::yandex_play_track, yandex::yandex_wave_next])
+        .invoke_handler(tauri::generate_handler![list_replacements, save_replacement, remove_replacement, audio::audio_command, yandex::yandex_login, yandex::yandex_profile, yandex::yandex_logout, yandex::yandex_search, yandex::yandex_wave_start, yandex::yandex_wave_more, yandex::yandex_playback_check, yandex::yandex_play_track, yandex::yandex_wave_next, youtube::youtube_check])
         .run(tauri::generate_context!())
         .expect("Не удалось запустить Yandex Music++");
 }
