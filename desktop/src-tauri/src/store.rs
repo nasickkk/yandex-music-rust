@@ -1,5 +1,5 @@
 use playback_core::{Source, Wave};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -58,6 +58,13 @@ impl Store {
         Ok(())
     }
 
+    pub fn get(&self, id: &str) -> Result<Option<Replacement>, String> {
+        self.0.query_row("SELECT original_track_id, source_kind, source_id
+            FROM replacement WHERE original_track_id = ?1", [id], |r| Ok(Replacement {
+            original_track_id: r.get(0)?, source_kind: r.get(1)?, source_id: r.get(2)?,
+        })).optional().map_err(err)
+    }
+
     pub fn list(&self) -> Result<Vec<Replacement>, String> {
         let mut stmt = self.0.prepare("SELECT original_track_id, source_kind, source_id
             FROM replacement ORDER BY original_track_id").map_err(err)?;
@@ -99,6 +106,8 @@ mod tests {
         let mut e = entry();
         store.save(&e).unwrap();
         assert_eq!(store.list().unwrap(), vec![e.clone()]);
+        assert_eq!(store.get("42").unwrap(), Some(e.clone()));
+        assert!(store.get("missing").unwrap().is_none());
         e.source_id = "12345678901".into();
         store.save(&e).unwrap();
         assert_eq!(store.list().unwrap(), vec![e.clone()]);
