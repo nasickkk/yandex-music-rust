@@ -1,6 +1,6 @@
 //! Standalone local playback prototype. No WebView or network dependencies.
 use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
-use std::{fs::File, path::Path, sync::mpsc, thread, time::Duration};
+use std::{fs::File, path::Path, sync::mpsc, thread, time::{Duration, Instant}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase { Idle, Playing, Paused, Ended }
@@ -10,6 +10,7 @@ pub struct Snapshot {
     pub attempt: u64,
     pub phase: Phase,
     pub position: Duration,
+    pub played: Duration,
     pub duration: Option<Duration>,
     pub volume: f32,
 }
@@ -42,15 +43,22 @@ impl Engine {
             let mut player = Player::connect_new(device.mixer());
             let mut state = Snapshot {
                 attempt: 0, phase: Phase::Idle, position: Duration::ZERO,
-                duration: None, volume: 1.0,
+                duration: None, volume: 1.0, played: Duration::ZERO,
             };
             if ready_tx.send(Ok(())).is_err() { return; }
+            let mut last_tick = Instant::now();
             while let Ok((cmd, reply)) = rx.recv() {
+                let elapsed = last_tick.elapsed();
                 if matches!(state.phase, Phase::Playing | Phase::Paused) {
+                    let previous = state.position;
+                    let was_playing = state.phase == Phase::Playing;
                     if player.empty() {
                         state.phase = Phase::Ended;
                         state.position = state.duration.unwrap_or_else(|| player.get_pos());
                     } else { state.position = player.get_pos(); }
+                    if was_playing {
+                        state.played = state.played.saturating_add(played_delta(previous, state.position, elapsed));
+                    }
                 }
                 let result = (|| -> Result<(), String> {
                     match cmd {
@@ -64,7 +72,7 @@ impl Engine {
                             player.set_volume(state.volume);
                             player.append(decoder);
                             state = Snapshot { attempt, phase: Phase::Playing,
-                                position: Duration::ZERO, duration, volume: state.volume };
+                                position: Duration::ZERO, played: Duration::ZERO, duration, volume: state.volume };
                         }
                         Command::PlayMemory { attempt, bytes } => {
                             if attempt <= state.attempt { return Err("stale playback attempt".into()); }
@@ -79,7 +87,7 @@ impl Engine {
                             player.set_volume(state.volume);
                             player.append(decoder);
                             state = Snapshot { attempt, phase: Phase::Playing,
-                                position: Duration::ZERO, duration, volume: state.volume };
+                                position: Duration::ZERO, played: Duration::ZERO, duration, volume: state.volume };
                         }
                         Command::Pause if state.phase == Phase::Playing => {
                             player.pause(); state.phase = Phase::Paused;
@@ -110,6 +118,7 @@ impl Engine {
                     }
                     Ok(())
                 })().map(|_| state.clone());
+                last_tick = Instant::now();
                 let _ = reply.send(result);
             }
             player.stop();
@@ -124,6 +133,12 @@ impl Engine {
         self.tx.send((command, tx)).map_err(|_| "audio worker stopped".to_string())?;
         rx.recv().map_err(|_| "audio worker stopped".to_string())?
     }
+}
+
+// Count forward progress only, capped by elapsed wall time. Seek commands set the
+// position baseline separately. This is a conservative estimate, not device telemetry.
+fn played_delta(previous: Duration, current: Duration, elapsed: Duration) -> Duration {
+    current.saturating_sub(previous).min(elapsed)
 }
 
 fn decode(path: &Path) -> Result<Decoder<std::io::BufReader<File>>, String> {
@@ -152,6 +167,15 @@ mod tests {
         b.resize(44 + data_len as usize, 0);
         b
     }
+    #[test]
+    fn played_delta_does_not_count_position_jumps_or_reverse_seek() {
+        let s = Duration::from_secs;
+        assert_eq!(played_delta(s(10), s(12), s(3)), s(2));
+        assert_eq!(played_delta(s(10), s(200), s(1)), s(1));
+        assert_eq!(played_delta(s(20), s(5), s(3)), Duration::ZERO);
+        assert_eq!(played_delta(s(20), s(20), s(3)), Duration::ZERO);
+    }
+
     #[test]
     fn decode_pcm_wav_without_output_device() {
         let decoder = Decoder::try_from(Cursor::new(wav())).unwrap();
