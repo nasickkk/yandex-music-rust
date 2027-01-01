@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
 
 type Replacement = { originalTrackId: string; sourceKind: 'youtube' | 'local'; sourceId: string };
+type AudioStatus = {attempt: number; phase: 'idle' | 'playing' | 'paused' | 'ended'; position: number; duration: number | null; volume: number};
+type AudioAction = {type:'play';path:string} | {type:'pause'|'resume'|'stop'|'status'} | {type:'seek';seconds:number} | {type:'volume';value:number};
+const clock = (seconds: number) => {const t = Math.max(0, Math.floor(seconds)); return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');};
 const name = (path: string) => path.split(/[/\\]/).pop() || path;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -18,7 +21,50 @@ function App() {
   const [source, setSource] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const audio = useRef<HTMLAudioElement>(null);
+  const [audio, setAudio] = useState<AudioStatus>({attempt:0,phase:'idle',position:0,duration:null,volume:1});
+  const [audioBusy, setAudioBusy] = useState(false);
+  const control = useRef(false);
+  const polling = useRef(false);
+  const revision = useRef(0);
+  const handledEnd = useRef(0);
+
+  async function audioAction(action: AudioAction) {
+    if (control.current) return;
+    control.current = true;
+    revision.current++;
+    setAudioBusy(true);
+    setError('');
+    try {
+      const result = await invoke<AudioStatus>('audio_command', {action});
+      setAudio(result);
+      if (action.type === 'play') setCurrent(action.path);
+      return result;
+    } catch (e) { setError(message(e)); }
+    finally { control.current = false; setAudioBusy(false); }
+  }
+
+  useEffect(() => {
+    if (!current) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      if (control.current || polling.current) return;
+      const before = revision.current;
+      polling.current = true;
+      try {
+        const result = await invoke<AudioStatus>('audio_command', {action:{type:'status'}});
+        if (cancelled || before !== revision.current) return;
+        setAudio(result);
+        if (result.phase === 'ended' && result.attempt !== handledEnd.current) {
+          handledEnd.current = result.attempt;
+          const next = files[files.indexOf(current)+1];
+          if (next) void audioAction({type:'play',path:next});
+        }
+      } catch (e) {
+        if (!cancelled && before === revision.current) setError(message(e));
+      } finally { polling.current = false; }
+    }, 350);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [current, files]);
 
   async function refresh() { setEntries(await invoke<Replacement[]>('list_replacements')); }
   useEffect(() => { refresh().catch(e => setError(message(e))); }, []);
@@ -32,17 +78,16 @@ function App() {
       const result = await pick(true);
       const selected = typeof result === 'string' ? [result] : result || [];
       setFiles(old => [...new Set([...old, ...selected])]);
-      if (!current && selected.length) setCurrent(selected[0]);
+      if (!current && selected.length) await audioAction({type:'play',path:selected[0]});
     } catch (e) { setError(message(e)); }
   }
   function step(delta: number) {
     const next = files[files.indexOf(current || '') + delta];
-    if (next) setCurrent(next);
+    if (next) void audioAction({type:'play',path:next});
   }
   function play(path: string) {
-    setError('');
-    if (current === path) audio.current?.play().catch(e => setError(message(e)));
-    else setCurrent(path);
+    if (current === path && audio.phase === 'paused') void audioAction({type:'resume'});
+    else void audioAction({type:'play',path});
   }
   async function save(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setError('');
@@ -83,10 +128,14 @@ function App() {
         {entries.map(e=><div className="entry" key={e.originalTrackId}><span>Яндекс · {e.originalTrackId}</span><span className="muted">{e.sourceKind==='local'?name(e.sourceId):'YouTube · '+e.sourceId}</span><button disabled={busy} onClick={()=>remove(e.originalTrackId)}>Удалить</button></div>)}</section>
       </>}
     </main>
-    <footer><div className="now"><span className="cover">♫</span><div><strong>{current?name(current):'Ничего не выбрано'}</strong><p className="muted small">Локальное воспроизведение</p></div></div>
-      <div className="controls"><button aria-label="Предыдущий трек" disabled={!current || files.indexOf(current)<=0} onClick={()=>step(-1)}>‹</button>
-      <audio ref={audio} key={current || 'empty'} controls autoPlay={!!current} preload="metadata" src={current?convertFileSrc(current):undefined} onEnded={()=>step(1)} onError={()=>{if(current)setError('Не удалось воспроизвести файл: формат, доступ или кодек не поддерживается.');}}/>
-      <button aria-label="Следующий трек" disabled={!current || files.indexOf(current)>=files.length-1} onClick={()=>step(1)}>›</button></div></footer>
+    <footer><div className="now"><span className="cover">♫</span><div><strong>{current?name(current):'Ничего не выбрано'}</strong><p className="muted small">Нативный аудиодвижок · {audio.phase==='playing'?'Воспроизведение':audio.phase==='paused'?'Пауза':audio.phase==='ended'?'Завершено':'Остановлено'}</p></div></div>
+      <div className="controls"><button aria-label="Предыдущий трек" disabled={audioBusy || !current || files.indexOf(current)<=0} onClick={()=>step(-1)}>‹</button>
+      <div className="native-controls"><div className="transport">
+        <button aria-label={audio.phase==='playing'?'Пауза':'Воспроизвести'} disabled={audioBusy || !current} onClick={()=>{if(audio.phase==='playing')void audioAction({type:'pause'});else if(audio.phase==='paused')void audioAction({type:'resume'});else if(current)void audioAction({type:'play',path:current});}}>{audio.phase==='playing'?'Ⅱ':'▶'}</button>
+        <button aria-label="Остановить" disabled={audioBusy || !current || audio.phase==='idle'} onClick={()=>void audioAction({type:'stop'})}>■</button>
+        <label className="volume"><span>Громкость</span><input aria-label="Громкость" type="range" min={0} max={1} step={0.05} value={audio.volume} disabled={audioBusy || !current} onChange={e=>void audioAction({type:'volume',value:Number(e.target.value)})}/></label>
+      </div><div className="timeline"><span>{clock(audio.position)}</span><input aria-label="Позиция воспроизведения" type="range" min={0} max={audio.duration || 1} step={0.1} value={Math.min(audio.position,audio.duration || 1)} disabled={audioBusy || !audio.duration || !['playing','paused'].includes(audio.phase)} onChange={e=>void audioAction({type:'seek',seconds:Number(e.target.value)})}/><span>{audio.duration===null?'—':clock(audio.duration)}</span></div></div>
+      <button aria-label="Следующий трек" disabled={audioBusy || !current || files.indexOf(current)>=files.length-1} onClick={()=>step(1)}>›</button></div></footer>
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
