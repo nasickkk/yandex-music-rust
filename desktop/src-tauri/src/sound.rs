@@ -1,0 +1,52 @@
+use crate::{audio::AudioState,store::Store};
+use native_audio::equalizer::EqConfig;
+use serde::{Deserialize,Serialize};
+use std::sync::Mutex;
+use tauri::State;
+
+#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
+pub struct SoundSettings { enabled:bool, gains:[i8;5] }
+impl From<SoundSettings> for EqConfig {
+    fn from(s:SoundSettings)->Self{Self{enabled:s.enabled,gains:s.gains}}
+}
+impl Store{
+    pub(crate) fn sound_read(&self)->Result<SoundSettings,String>{
+        let s=self.0.query_row("SELECT enabled,band0,band1,band2,band3,band4 FROM sound_settings WHERE singleton=1",[],|r|
+            Ok(SoundSettings{enabled:r.get(0)?,gains:[r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?]})).map_err(|e|e.to_string())?;
+        EqConfig::from(s).validate()?;Ok(s)
+    }
+    fn sound_write(&self,s:SoundSettings)->Result<(),String>{
+        EqConfig::from(s).validate()?;
+        self.0.execute("UPDATE sound_settings SET enabled=?1,band0=?2,band1=?3,band2=?4,band3=?5,band4=?6 WHERE singleton=1",
+            rusqlite::params![s.enabled,s.gains[0],s.gains[1],s.gains[2],s.gains[3],s.gains[4]]).map_err(|e|e.to_string())?;Ok(())
+    }
+}
+#[tauri::command]
+pub fn sound_read(db:State<'_,Mutex<Store>>)->Result<SoundSettings,String>{
+    db.lock().map_err(|_|"Ошибка базы данных")?.sound_read()
+}
+#[tauri::command]
+pub fn sound_save(settings:SoundSettings,db:State<'_,Mutex<Store>>,audio:State<'_,AudioState>)->Result<SoundSettings,String>{
+    let config=EqConfig::from(settings).validate()?;
+    // Serialize writes and apply the same value to the shared atomic controls.
+    // No audio device is opened by this command.
+    let db=db.lock().map_err(|_|"Ошибка базы данных")?;
+    let controller=audio.lock().map_err(|_|"Ошибка аудиодвижка")?;
+    db.sound_write(settings)?;
+    controller.set_eq(config)?;
+    Ok(settings)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn settings_roundtrip_and_validation(){
+        let db=Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let initial=db.sound_read().unwrap();
+        assert_eq!(initial,SoundSettings{enabled:false,gains:[0;5]});
+        let next=SoundSettings{enabled:true,gains:[6,-2,0,3,-4]};
+        db.sound_write(next).unwrap();
+        assert_eq!(db.sound_read().unwrap(),next);
+        assert!(db.sound_write(SoundSettings{enabled:true,gains:[13;5]}).is_err());
+        assert_eq!(db.sound_read().unwrap(),next);
+    }
+}
