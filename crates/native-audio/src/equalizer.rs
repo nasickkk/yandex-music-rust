@@ -27,6 +27,13 @@ impl EqControl{
 struct Coeff { b0:f64,b1:f64,b2:f64,a1:f64,a2:f64 }
 impl Default for Coeff{fn default()->Self{Self{b0:1.,b1:0.,b2:0.,a1:0.,a2:0.}}}
 impl Coeff{
+    fn magnitude_squared(self,w:f64)->f64{
+        let (sin,cos)=w.sin_cos();
+        let cos2=2.*cos*cos-1.;let sin2=2.*sin*cos;
+        let num=(self.b0+self.b1*cos+self.b2*cos2).powi(2)+(self.b1*sin+self.b2*sin2).powi(2);
+        let den=(1.+self.a1*cos+self.a2*cos2).powi(2)+(self.a1*sin+self.a2*sin2).powi(2);
+        num/den.max(1e-30)
+    }
     fn peak(rate:u32,freq:f64,gain:i8)->Self{
         if gain==0 || freq>=rate as f64*0.49{return Self::default();}
         let a=10f64.powf(gain as f64/40.);
@@ -67,9 +74,19 @@ impl<S:Source> Equalizer<S>{
         let config=EqConfig::unpack(bits);
         self.enabled=config.enabled && config.gains.iter().any(|&g|g!=0) && channels<=MAX_CHANNELS;
         self.coeff=std::array::from_fn(|i|Coeff::peak(rate,FREQUENCIES[i],config.gains[i]));
-        // Conservative headroom: sum positive band gains plus 1 dB.
-        let boost=config.gains.iter().map(|g|(*g).max(0) as f64).sum::<f64>();
-        self.preamp=10f64.powf(-(boost+1.)/20.);
+        // Estimate the cascade peak on a logarithmic grid, with 1 dB margin.
+        // Unlike summing boosts of distant bands, this preserves usable volume.
+        let mut peak=1f64;
+        if self.enabled && rate>20 {
+            let upper=rate as f64/2.;
+            for i in 0..=192 {
+                let freq=10.*(upper/10.).powf(i as f64/192.);
+                let w=2.*std::f64::consts::PI*freq/rate as f64;
+                let response=self.coeff.iter().map(|c|c.magnitude_squared(w)).product::<f64>();
+                if response.is_finite(){peak=peak.max(response);}
+            }
+        }
+        self.preamp=10f64.powf(-1./20.)/peak.sqrt();
     }
 }
 impl<S:Source> Iterator for Equalizer<S>{
