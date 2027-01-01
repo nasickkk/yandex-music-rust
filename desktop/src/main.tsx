@@ -5,6 +5,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import './style.css';
 import { YandexCatalog } from './YandexCatalog';
 
+type RemoteTrack = {id:string;title:string;artists:string};
 type Replacement = { originalTrackId: string; sourceKind: 'youtube' | 'local'; sourceId: string };
 type AudioStatus = {attempt: number; phase: 'idle' | 'playing' | 'paused' | 'ended'; position: number; duration: number | null; volume: number};
 type AudioAction = {type:'play';path:string} | {type:'pause'|'resume'|'stop'|'status'} | {type:'seek';seconds:number} | {type:'volume';value:number};
@@ -16,6 +17,7 @@ function App() {
   const [page, setPage] = useState<'local' | 'versions' | 'yandex'>('local');
   const [files, setFiles] = useState<string[]>([]);
   const [current, setCurrent] = useState<string>();
+  const [remote, setRemote] = useState<RemoteTrack>();
   const [entries, setEntries] = useState<Replacement[]>([]);
   const [track, setTrack] = useState('');
   const [kind, setKind] = useState<Replacement['sourceKind']>('youtube');
@@ -38,14 +40,26 @@ function App() {
     try {
       const result = await invoke<AudioStatus>('audio_command', {action});
       setAudio(result);
-      if (action.type === 'play') setCurrent(action.path);
+      if (action.type === 'play') {setCurrent(action.path);setRemote(undefined);}
       return result;
     } catch (e) { setError(message(e)); }
     finally { control.current = false; setAudioBusy(false); }
   }
 
+  async function playRemote(track: RemoteTrack) {
+    if (control.current) return;
+    control.current = true;
+    revision.current++;
+    setAudioBusy(true);setError('');
+    try {
+      const result = await invoke<AudioStatus>('yandex_play_track',{trackId:track.id});
+      setAudio(result);setCurrent(undefined);setRemote(track);
+    } catch (e) { setError(message(e)); }
+    finally {control.current=false;setAudioBusy(false);}
+  }
+
   useEffect(() => {
-    if (!current) return;
+    if (!current && !remote) return;
     let cancelled = false;
     const timer = window.setInterval(async () => {
       if (control.current || polling.current) return;
@@ -57,7 +71,7 @@ function App() {
         setAudio(result);
         if (result.phase === 'ended' && result.attempt !== handledEnd.current) {
           handledEnd.current = result.attempt;
-          const next = files[files.indexOf(current)+1];
+          const next = current ? files[files.indexOf(current)+1] : undefined;
           if (next) void audioAction({type:'play',path:next});
         }
       } catch (e) {
@@ -65,7 +79,7 @@ function App() {
       } finally { polling.current = false; }
     }, 350);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [current, files]);
+  }, [current, remote, files]);
 
   async function refresh() { setEntries(await invoke<Replacement[]>('list_replacements')); }
   useEffect(() => { refresh().catch(e => setError(message(e))); }, []);
@@ -79,7 +93,7 @@ function App() {
       const result = await pick(true);
       const selected = typeof result === 'string' ? [result] : result || [];
       setFiles(old => [...new Set([...old, ...selected])]);
-      if (!current && selected.length) await audioAction({type:'play',path:selected[0]});
+      if (!current && !remote && selected.length) await audioAction({type:'play',path:selected[0]});
     } catch (e) { setError(message(e)); }
   }
   function step(delta: number) {
@@ -114,7 +128,7 @@ function App() {
     </aside>
     <main>
       {error && <div className="error" role="alert">{error} <button onClick={()=>setError('')}>Закрыть</button></div>}
-      {page==='yandex' ? <YandexCatalog onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/> : page==='local' ? <>
+      {page==='yandex' ? <YandexCatalog audioBusy={audioBusy} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/> : page==='local' ? <>
         <header><span className="eyebrow">ВАША МУЗЫКА</span><h1>Локальная коллекция</h1><p>Выберите аудиофайлы и слушайте их в этом окне.</p><button className="primary" onClick={addFiles}>Добавить файлы</button></header>
         <section><h2>Очередь <small>{files.length}</small></h2>
           {files.length===0 ? <p className="empty">В очереди пока нет файлов.</p> : files.map((path,i)=><button key={path} className={'track '+(path===current?'selected':'')} onClick={()=>play(path)}><span className="muted">{String(i+1).padStart(2,'0')}</span><span>{name(path)}</span><span className="muted">{path===current?'Выбран':'Локальный'}</span></button>)}
@@ -130,12 +144,12 @@ function App() {
         {entries.map(e=><div className="entry" key={e.originalTrackId}><span>Яндекс · {e.originalTrackId}</span><span className="muted">{e.sourceKind==='local'?name(e.sourceId):'YouTube · '+e.sourceId}</span><button disabled={busy} onClick={()=>remove(e.originalTrackId)}>Удалить</button></div>)}</section>
       </>}
     </main>
-    <footer><div className="now"><span className="cover">♫</span><div><strong>{current?name(current):'Ничего не выбрано'}</strong><p className="muted small">Нативный аудиодвижок · {audio.phase==='playing'?'Воспроизведение':audio.phase==='paused'?'Пауза':audio.phase==='ended'?'Завершено':'Остановлено'}</p></div></div>
+    <footer><div className="now"><span className="cover">♫</span><div><strong>{remote?remote.title:current?name(current):'Ничего не выбрано'}</strong><p className="muted small">{remote?'Яндекс Музыка · '+remote.artists:'Нативный аудиодвижок'} · {audio.phase==='playing'?'Воспроизведение':audio.phase==='paused'?'Пауза':audio.phase==='ended'?'Завершено':'Остановлено'}</p></div></div>
       <div className="controls"><button aria-label="Предыдущий трек" disabled={audioBusy || !current || files.indexOf(current)<=0} onClick={()=>step(-1)}>‹</button>
       <div className="native-controls"><div className="transport">
-        <button aria-label={audio.phase==='playing'?'Пауза':'Воспроизвести'} disabled={audioBusy || !current} onClick={()=>{if(audio.phase==='playing')void audioAction({type:'pause'});else if(audio.phase==='paused')void audioAction({type:'resume'});else if(current)void audioAction({type:'play',path:current});}}>{audio.phase==='playing'?'Ⅱ':'▶'}</button>
-        <button aria-label="Остановить" disabled={audioBusy || !current || audio.phase==='idle'} onClick={()=>void audioAction({type:'stop'})}>■</button>
-        <label className="volume"><span>Громкость</span><input aria-label="Громкость" type="range" min={0} max={1} step={0.05} value={audio.volume} disabled={audioBusy || !current} onChange={e=>void audioAction({type:'volume',value:Number(e.target.value)})}/></label>
+        <button aria-label={audio.phase==='playing'?'Пауза':'Воспроизвести'} disabled={audioBusy || (!current && !remote)} onClick={()=>{if(audio.phase==='playing')void audioAction({type:'pause'});else if(audio.phase==='paused')void audioAction({type:'resume'});else if(remote)void playRemote(remote);else if(current)void audioAction({type:'play',path:current});}}>{audio.phase==='playing'?'Ⅱ':'▶'}</button>
+        <button aria-label="Остановить" disabled={audioBusy || (!current && !remote) || audio.phase==='idle'} onClick={()=>void audioAction({type:'stop'})}>■</button>
+        <label className="volume"><span>Громкость</span><input aria-label="Громкость" type="range" min={0} max={1} step={0.05} value={audio.volume} disabled={audioBusy || (!current && !remote)} onChange={e=>void audioAction({type:'volume',value:Number(e.target.value)})}/></label>
       </div><div className="timeline"><span>{clock(audio.position)}</span><input aria-label="Позиция воспроизведения" type="range" min={0} max={audio.duration || 1} step={0.1} value={Math.min(audio.position,audio.duration || 1)} disabled={audioBusy || !audio.duration || !['playing','paused'].includes(audio.phase)} onChange={e=>void audioAction({type:'seek',seconds:Number(e.target.value)})}/><span>{audio.duration===null?'—':clock(audio.duration)}</span></div></div>
       <button aria-label="Следующий трек" disabled={audioBusy || !current || files.indexOf(current)>=files.length-1} onClick={()=>step(1)}>›</button></div></footer>
   </div>;
