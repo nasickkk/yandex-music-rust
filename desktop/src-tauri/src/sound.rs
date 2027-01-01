@@ -56,6 +56,16 @@ pub async fn sound_volume(value:f32,app:tauri::AppHandle)->Result<crate::audio::
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn volume_persists_without_audio_device(){
+        let db=Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        assert_eq!(db.volume_read().unwrap(),1.0);
+        db.0.execute("UPDATE sound_settings SET volume=0.25 WHERE singleton=1",[]).unwrap();
+        assert_eq!(db.volume_read().unwrap(),0.25);
+        let mut controller=crate::audio::Controller::default();
+        assert!(controller.set_volume(db.volume_read().unwrap()).is_ok());
+        assert!(controller.set_volume(f32::NAN).is_err());
+        assert!(db.0.execute("UPDATE sound_settings SET volume=1.5 WHERE singleton=1",[]).is_err());
+    }
     #[test]fn settings_roundtrip_and_validation(){
         let db=Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         let initial=db.sound_read().unwrap();
