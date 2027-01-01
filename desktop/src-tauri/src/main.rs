@@ -1,0 +1,38 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod store;
+use std::sync::Mutex;
+use store::{Replacement, Store};
+use tauri::{Manager, State};
+
+type Database = Mutex<Store>;
+
+#[tauri::command]
+fn list_replacements(db: State<'_, Database>) -> Result<Vec<Replacement>, String> {
+    db.lock().map_err(|e| e.to_string())?.list()
+}
+
+#[tauri::command]
+fn save_replacement(entry: Replacement, db: State<'_, Database>) -> Result<(), String> {
+    db.lock().map_err(|e| e.to_string())?.save(&entry)
+}
+
+#[tauri::command]
+fn remove_replacement(original_track_id: String, db: State<'_, Database>) -> Result<(), String> {
+    db.lock().map_err(|e| e.to_string())?.remove(&original_track_id)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let dir = app.path().app_local_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let db = Store::open(&dir.join("library.sqlite3")).map_err(std::io::Error::other)?;
+            app.manage(Mutex::new(db));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![list_replacements, save_replacement, remove_replacement])
+        .run(tauri::generate_context!())
+        .expect("Не удалось запустить Yandex Music++");
+}
