@@ -1,0 +1,30 @@
+name: Desktop Windows CI
+on:
+  push:
+    branches: [develop, main]
+    paths: ['desktop/**', 'crates/**', '.github/workflows/desktop-ci.yml']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: rustup toolchain install stable --profile minimal
+      - run: npm install
+      - run: npm run tauri icon -- app-icon.svg
+      - run: npm run build
+      - run: cargo +stable test --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri build -- --no-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-dev
+          path: desktop/src-tauri/target/release/yandex-music-plus-plus.exe
+          if-no-files-found: error
