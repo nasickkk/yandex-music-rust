@@ -9,6 +9,7 @@ import { Library, type LibraryTrack } from './Library';
 import { AudioSettings } from './AudioSettings';
 import { Appearance, defaults, type AppearanceState } from './Appearance';
 import { TrackCover, useCurrentCover } from './TrackCover';
+import { RadialVisualizer } from './RadialVisualizer';
 import { YoutubeFrame, type ExternalView, type ExternalReply } from './YoutubeFrame';
 
 type RepeatMode='off'|'all'|'one';
@@ -24,7 +25,7 @@ const name = (path: string) => path.split(/[/\\]/).pop() || path;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 function App() {
-  const [page, setPage] = useState<'local' | 'versions' | 'yandex' | 'library' | 'queue' | 'settings' | 'appearance'>('local');
+  const [page, setPage] = useState<'local' | 'versions' | 'yandex' | 'library' | 'queue' | 'settings' | 'appearance' | 'visualizer'>('local');
   const [files, setFiles] = useState<string[]>([]);
   const [libraryVersion,setLibraryVersion] = useState(0);
   const [queue,setQueue]=useState<QueueState>({tracks:[],selectedId:null,repeatMode:'off'});
@@ -305,6 +306,7 @@ function App() {
       <button className={page==='settings'?'nav active':'nav'} onClick={()=>setPage('settings')}>Настройки звука</button>
       <button disabled={!!external||audioBusy} onClick={()=>void toggleCompact()}>Мини-плеер</button>
       {mediaError&&<p className="muted small">{mediaError}</p>}
+      <button className={page==='visualizer'?'nav active':'nav'} onClick={()=>setPage('visualizer')}>Визуализатор</button>
       <button className={page==='appearance'?'nav active':'nav'} onClick={()=>setPage('appearance')}>Оформление</button>
       <div className="aside-note">0.1.0 · сборка разработки</div>
     </aside>
@@ -315,8 +317,9 @@ function App() {
       {feedbackError && <p className="muted" role="status">{feedbackError}</p>}
       {audioBusy && <p className="muted" role="status">Подготовка воспроизведения…</p>}
       {external && <YoutubeFrame<WaveNext> key={external.generation+':'+external.attempt} view={external} onTerminal={externalTerminal} onFailure={setError}/>}
+      {!compact&&!external&&(page==='yandex'||page==='visualizer')&&<RadialVisualizer attempt={audio.attempt} playing={audio.phase==='playing'&&!audioBusy} accent={appearance.style.accent} cover={cover} title={mediaTitle} artist={mediaArtist} canToggle={!audioBusy&&(!!current||!!remote||queue.tracks.length>0)} onToggle={()=>transport('toggle')}/>}
       {catalogVisited && <div hidden={page!=='yandex'}><YandexCatalog onLibraryChanged={libraryChanged} audioBusy={audioBusy || !!external} waveActive={!!waveRun || !!external} onWavePlay={playWave} onPlay={playRemote} onReplace={id=>{setTrack(id);setSource('');setPage('versions');}}/></div>}
-      {page==='yandex' ? null : page==='appearance' ? <Appearance value={appearance} onChange={setAppearance}/> : page==='settings' ? <AudioSettings/> : page==='library' ? <Library version={libraryVersion} audioBusy={audioBusy || !!external} onImport={addFiles} onScan={scanFolder} onChanged={libraryChanged} onPlay={(t,list)=>void playQueue(t,list)}/> : page==='queue' ? <>
+      {page==='yandex' || page==='visualizer' ? null : page==='appearance' ? <Appearance value={appearance} onChange={setAppearance}/> : page==='settings' ? <AudioSettings/> : page==='library' ? <Library version={libraryVersion} audioBusy={audioBusy || !!external} onImport={addFiles} onScan={scanFolder} onChanged={libraryChanged} onPlay={(t,list)=>void playQueue(t,list)}/> : page==='queue' ? <>
         <header><span className="eyebrow">PLAYBACK QUEUE</span><h1>Очередь воспроизведения</h1><p>Порядок и выбранная композиция сохраняются между запусками.</p></header>
         <div className="catalog-pages"><button className="primary" disabled={audioBusy||!!external||!queue.tracks.length} onClick={()=>{const t=queue.tracks.find(t=>t.id===queue.selectedId)||queue.tracks[0];if(t)void playQueue(t);}}>Продолжить очередь</button><button disabled={audioBusy||!!external||queue.tracks.length<2} onClick={()=>void editQueue(true)}>Перемешать порядок</button><button disabled={audioBusy||!!external} onClick={()=>void editQueue(false)}>Повтор: {queue.repeatMode==='off'?'выкл.':queue.repeatMode==='all'?'все':'один'}</button></div>
         {queue.tracks.map((t,i)=><button key={t.id} className={'track '+(queue.selectedId===t.id?'selected':'')} disabled={audioBusy||!!external} onClick={()=>void playQueue(t)}><span>{i+1}</span><span>{t.title} · {t.artists}</span><span>{t.sourceKind==='local'?'Локальный':'Яндекс'}</span></button>)}
