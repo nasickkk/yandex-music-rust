@@ -35,7 +35,7 @@ function playBlast(ctx:AudioContext,volume:number){
 
 // Hand-drawn vector letterforms, independent of installed fonts.
 export function NocturnWordmark(){
-  return <svg viewBox="0 0 304 78" role="img" aria-label="NOCTURN" xmlns="http://www.w3.org/2000/svg">
+  return <svg viewBox="0 0 318 78" role="img" aria-label="NOCTURN" xmlns="http://www.w3.org/2000/svg">
     <g fill="currentColor">
       <path d="M4 13H14L35 48V13H44V65H34L13 30V65H4Z M46 9L34 16L45 13Z"/>
       <path fillRule="evenodd" d="M55 13H83L92 22V56L83 65H55L47 56V22ZM61 22L57 26V52L61 56H77L82 51V27L77 22Z"/>
@@ -43,10 +43,10 @@ export function NocturnWordmark(){
       <path d="M146 13H185L179 22H170V65H160V22H146Z"/>
       <path d="M188 13H198V51L203 56H214L219 51V13H229V56L220 65H197L188 56Z"/>
       <path fillRule="evenodd" d="M234 13H260L269 22V36L260 44L273 65H261L248 45H244V65H234ZM244 22V36H255L259 32V26L255 22Z"/>
-      <path d="M275 13H284L299 43V13H308V65H299L284 36V65H275Z" transform="translate(-5 0) scale(.99 1)"/>
+      <path d="M278 13H287L302 43V13H312V65H302L287 36V65H278Z"/>
     </g>
-    <path d="M4 72H203L219 69H294" fill="none" stroke="var(--accent,#f4cb55)" strokeWidth="2"/>
-    <path d="M4 6H68M236 6H299" fill="none" stroke="currentColor" opacity=".45"/>
+    <path d="M4 72H203L219 69H312" fill="none" stroke="var(--accent,#f4cb55)" strokeWidth="2"/>
+    <path d="M4 6H68M236 6H312" fill="none" stroke="currentColor" opacity=".45"/>
   </svg>;
 }
 export function Brand({volume,external}:{volume:number;external:boolean}){
