@@ -21,6 +21,7 @@ native-audio = { path = "../../crates/native-audio" }
 ya-music = "=0.7.1"
 tokio = { version = "1", features = ["sync", "time"] }
 zeroize = "1"
+lofty = "=0.26.0"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [target.'cfg(windows)'.dependencies]
