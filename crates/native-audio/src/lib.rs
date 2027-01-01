@@ -14,11 +14,13 @@ pub struct Snapshot {
     pub volume: f32,
 }
 
-#[derive(Debug)]
 pub enum Command {
     Play { attempt: u64, path: std::path::PathBuf },
+    PlayMemory { attempt: u64, bytes: Vec<u8> },
     Pause, Resume, Stop, Seek(Duration), Volume(f32), Status,
 }
+
+pub const MAX_MEMORY_AUDIO_BYTES: usize = 24 * 1024 * 1024;
 
 type Response = Result<Snapshot, String>;
 type Request = (Command, mpsc::Sender<Response>);
@@ -56,6 +58,21 @@ impl Engine {
                             if attempt <= state.attempt { return Err("stale playback attempt".into()); }
                             // Prepare the new decoder before stopping the old player.
                             let decoder = decode(&path)?;
+                            let duration = decoder.total_duration();
+                            player.stop();
+                            player = Player::connect_new(device.mixer());
+                            player.set_volume(state.volume);
+                            player.append(decoder);
+                            state = Snapshot { attempt, phase: Phase::Playing,
+                                position: Duration::ZERO, duration, volume: state.volume };
+                        }
+                        Command::PlayMemory { attempt, bytes } => {
+                            if attempt <= state.attempt { return Err("stale playback attempt".into()); }
+                            if bytes.is_empty() || bytes.len() > MAX_MEMORY_AUDIO_BYTES {
+                                return Err("audio buffer outside allowed size".into());
+                            }
+                            let decoder = Decoder::try_from(std::io::Cursor::new(bytes))
+                                .map_err(|_| "could not decode network audio".to_string())?;
                             let duration = decoder.total_duration();
                             player.stop();
                             player = Player::connect_new(device.mixer());
