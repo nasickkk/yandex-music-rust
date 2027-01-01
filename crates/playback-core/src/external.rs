@@ -22,7 +22,7 @@ pub enum Effect {
 enum Terminal { Advance(EndReason), Fallback }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stage { Opening, Ready, Playing, Paused, Closing(Terminal), Done }
+enum Stage { Opening, Ready, Playing, Paused, Closing(Terminal), Done(Terminal) }
 
 pub struct ExternalAttempt {
     ticket: Ticket,
@@ -50,9 +50,9 @@ impl ExternalAttempt {
     pub fn event(&mut self, ticket: Ticket, event: Event) -> Effect {
         if ticket != self.ticket { return Effect::None; }
         match (self.stage, event) {
-            (Stage::Done, _) => Effect::None,
+            (Stage::Done(_), _) => Effect::None,
             (Stage::Closing(terminal), Event::Closed) => {
-                self.stage = Stage::Done;
+                self.stage = Stage::Done(terminal);
                 match terminal {
                     Terminal::Advance(reason) => Effect::Advance(reason),
                     Terminal::Fallback => Effect::Fallback,
@@ -80,7 +80,13 @@ impl ExternalAttempt {
     // Apply a terminal effect only to the same core attempt. Session generation
     // must be checked by the owner before passing its current Wave.
     pub fn apply(&self, generation: u64, wave: &mut Wave, effect: Effect) -> bool {
-        if generation != self.ticket.generation || self.stage != Stage::Done { return false; }
+        if generation != self.ticket.generation { return false; }
+        let expected = match self.stage {
+            Stage::Done(Terminal::Advance(reason)) => Effect::Advance(reason),
+            Stage::Done(Terminal::Fallback) => Effect::Fallback,
+            _ => return false,
+        };
+        if effect != expected { return false; }
         match effect {
             Effect::Advance(reason) => wave.finish(self.ticket.attempt, reason).is_some(),
             Effect::Fallback => wave.fallback(self.ticket.attempt).is_some(),
@@ -118,6 +124,7 @@ mod tests {
         assert_eq!(bridge.event(t, Event::Ended), Effect::None);
         let done = bridge.event(t, Event::Closed);
         assert!(!bridge.apply(2, &mut wave, done));
+        assert!(!bridge.apply(1, &mut wave, Effect::Fallback));
         assert!(bridge.apply(1, &mut wave, done));
         assert!(!bridge.apply(1, &mut wave, done));
         assert_eq!(wave.start_next(|_| true).unwrap().original.track_id, "2");
