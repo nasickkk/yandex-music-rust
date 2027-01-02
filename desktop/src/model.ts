@@ -28,7 +28,13 @@ export type LibraryTrack = {
   favorite: boolean;
 };
 export type Playlist = { id: number; title: string; count: number };
-export type RemotePlaylist = { owner: string; kind: string; title: string; count: number | null };
+export type RemotePlaylist = {
+  coverUrl?: string | null;
+  owner: string;
+  kind: string;
+  title: string;
+  count: number | null;
+};
 export type RemoteTrack = {
   id: string;
   title: string;

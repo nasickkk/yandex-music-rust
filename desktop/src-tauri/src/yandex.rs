@@ -1,3 +1,5 @@
+pub mod covers;
+use covers::safe_cover;
 use serde::Serialize;
 use crate::audio::{Action, AudioState, AudioStatus};
 use playback_core::{Wave, Source, Recommendation, EndReason};
@@ -652,7 +654,7 @@ pub async fn yandex_wave_external_event(
 pub struct LikedPage { tracks: Vec<CatalogTrack>, page: usize, total: usize }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemotePlaylist { owner: String, kind: String, title: String, count: Option<u64> }
+pub struct RemotePlaylist { cover_url:Option<String>,owner: String, kind: String, title: String, count: Option<u64> }
 
 async fn library_client() -> Result<Client,String> {
     let token=stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
@@ -697,7 +699,7 @@ pub async fn yandex_own_playlists(state:State<'_,YandexState>)->Result<Vec<Remot
     let _guard=state.0.lock().await;
     let c=library_client().await?;
     Ok(library_request(c.own_playlists()).await?.into_iter().map(|p|RemotePlaylist{
-        owner:p.id.owner_uid.to_string(),kind:p.id.kind.to_string(),title:p.title,count:p.track_count
+        cover_url:p.cover_uri.as_deref().and_then(safe_cover),owner:p.id.owner_uid.to_string(),kind:p.id.kind.to_string(),title:p.title,count:p.track_count
     }).collect())
 }
 #[tauri::command]
@@ -708,25 +710,6 @@ pub async fn yandex_playlist_tracks(owner:String,kind:String,state:State<'_,Yand
     let c=library_client().await?;
     Ok(library_request(c.tracklist(id.into())).await?.tracks.into_iter().map(Into::into).collect())
 }
-fn safe_cover(uri:&str)->Option<String>{
-    let raw=ya_music::cover_url(uri,ya_music::CoverSize::Medium)?;
-    let url=reqwest::Url::parse(&raw).ok()?;
-    if url.scheme()!="https" || url.port_or_known_default()!=Some(443) ||
-        !url.username().is_empty() || url.password().is_some() ||
-        !matches!(url.host_str(),Some("avatars.yandex.net"|"avatars.mds.yandex.net"|"avatars.mds.yandex.ru")){
-        return None;
-    }
-    Some(url.to_string())
-}
-#[tauri::command]
-pub async fn yandex_cover(track_id:String,state:State<'_,YandexState>)->Result<Option<String>,String>{
-    if track_id.is_empty()||track_id.len()>128||!track_id.bytes().all(|b|b.is_ascii_digit()||b==b':'){return Err("Некорректный ID трека".into());}
-    let _guard=state.0.lock().await;
-    let token=stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
-    let c=client(&token)?;
-    let track=library_request(c.track(&track_id)).await?;
-    Ok(track.cover_uri.as_deref().and_then(safe_cover))
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,7 +718,7 @@ mod tests {
     fn cover_url_is_restricted_to_https_cdn(){
         let good=safe_cover("avatars.yandex.net/get-music-content/123/abc/%%").unwrap();
         assert!(good.starts_with("https://avatars.yandex.net/"));
-        assert!(good.ends_with("200x200"));
+        assert!(good.ends_with("400x400"));
         assert!(safe_cover("evil.example/get-music-content/123/abc/%%").is_none());
         assert!(safe_cover("avatars.yandex.net.evil.example/get-music-content/123/abc/%%").is_none());
     }

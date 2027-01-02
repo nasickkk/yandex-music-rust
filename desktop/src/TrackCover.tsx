@@ -20,10 +20,17 @@ export function resetCovers() {
 }
 
 // Bound both decoded artwork retention and background work during fast scrolling.
-function loadCover(kind: 'local' | 'yandex', id: string, priority = false) {
+function loadCover(
+  kind: 'local' | 'yandex' | 'playlist',
+  id: string,
+  priority = false,
+  hint?: string | null
+) {
   const key = kind + ':' + id;
   const hit = cache.get(key);
   if (hit) {
+    cache.delete(key);
+    cache.set(key, hit);
     if (priority && waiting.has(key)) {
       const request = waiting.get(key)!;
       waiting.delete(key);
@@ -37,9 +44,15 @@ function loadCover(kind: 'local' | 'yandex', id: string, priority = false) {
       const call =
         kind === 'local'
           ? invoke<string | null>('local_cover', { path: id })
-          : invoke<string | null>('yandex_cover', { trackId: id });
+          : invoke<string | null>('yandex_cover', {
+              trackId: kind === 'playlist' ? null : id,
+              hint: hint ?? null,
+            });
       call
-        .then(resolve)
+        .then((image) => {
+          if (!image && cache.get(key) === task) cache.delete(key);
+          resolve(image);
+        })
         .catch(() => {
           if (cache.get(key) === task) cache.delete(key);
           resolve(null);
@@ -68,9 +81,13 @@ export function useCurrentCover(remote?: RemoteTrack, local?: string) {
     url = remote?.coverUrl;
   useEffect(() => {
     let live = true;
-    setImage(url || null);
-    if (!url && (local || id)) {
-      void loadCover(local ? 'local' : 'yandex', (local || id)!, true).then((v) => {
+    setImage(null);
+    if (url?.startsWith('data:image/')) {
+      setImage(url);
+      return;
+    }
+    if (local || id) {
+      void loadCover(local ? 'local' : 'yandex', (local || id)!, true, url).then((v) => {
         if (live) setImage(v);
       });
     }
@@ -97,29 +114,37 @@ export function PlaylistArt({ id }: { id: number }) {
 export const TrackCover = memo(function TrackCover({
   url,
   track,
+  remoteId,
   enabled = true,
 }: {
   url?: string | null;
   track?: LibraryTrack;
+  remoteId?: string;
   enabled?: boolean;
 }) {
   const node = useRef<HTMLSpanElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState('');
-  const id = track?.sourceId,
-    kind = track?.sourceKind;
+  const direct = url?.startsWith('data:image/') ? url : null;
+  const hint = direct ? null : url;
+  const id = track?.sourceId || remoteId || hint,
+    kind = track?.sourceKind ?? (remoteId ? 'yandex' : 'playlist');
   useEffect(() => {
     setSrc(null);
-    if (url || !enabled || !id || !kind || !node.current) return;
+    if (direct || !enabled || !id || !kind || !node.current) return;
     let live = true,
+      visible = false,
       timeout: number;
     const observer = new IntersectionObserver(([entry]) => {
       clearTimeout(timeout);
-      if (!entry.isIntersecting) return;
+      visible = entry.isIntersecting;
+      if (!entry.isIntersecting) {
+        setSrc(null);
+        return;
+      }
       timeout = window.setTimeout(() => {
-        observer.disconnect();
-        void loadCover(kind, id).then((image) => {
-          if (live) setSrc(image);
+        void loadCover(kind, id, false, hint).then((image) => {
+          if (live && visible) setSrc(image);
         });
       }, 120);
     });
@@ -129,8 +154,8 @@ export const TrackCover = memo(function TrackCover({
       clearTimeout(timeout);
       observer.disconnect();
     };
-  }, [url, enabled, id, kind]);
-  const image = url || src;
+  }, [direct, hint, enabled, id, kind]);
+  const image = direct || src;
   return (
     <span className="cover" ref={node} aria-hidden="true">
       {image && image !== failed ? (

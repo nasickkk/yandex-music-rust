@@ -79,13 +79,13 @@ export async function launch(page: Page, empty = false) {
         invoke: async (cmd: string, p: any = {}) => {
           w.calls.push(cmd);
           const remote = async () => {
-            const covers = await coverPromise;
+            await coverPromise;
             return order.map((i) => ({
               id: String(i + 1),
               title: titles[i],
               artists: artists[i],
               durationMs: 234000,
-              coverUrl: covers[i],
+              coverUrl: i === 1 ? null : 'https://avatars.yandex.net/get-music-content/' + i + '/400x400',
             }));
           };
           switch (cmd) {
@@ -184,6 +184,7 @@ export async function launch(page: Page, empty = false) {
             case 'local_cover':
               return (await coverPromise)[Number(p.path.split('/').pop().split('.')[0])];
             case 'yandex_cover':
+              (w.artRequests ??= []).push(p);
               return (await coverPromise)[Number(p.trackId) - 1];
             case 'plugin:dialog|open':
               return '/music/1.flac';

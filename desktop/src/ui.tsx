@@ -74,7 +74,7 @@ export function Like({ track }: { track: Track }) {
 }
 export function ArtForTrack({ track }: { track: Track }) {
   const { profile, player, isCurrent } = useApp();
-  if (!isSaved(track)) return <TrackCover url={track.coverUrl} />;
+  if (!isSaved(track)) return <TrackCover url={track.coverUrl} remoteId={track.id} />;
   return (
     <TrackCover
       url={isCurrent(track) ? player.cover : null}

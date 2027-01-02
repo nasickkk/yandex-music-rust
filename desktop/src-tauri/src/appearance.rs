@@ -23,6 +23,12 @@ impl Style{
 #[derive(Serialize)]
 pub struct Appearance{style:Style,background:Option<String>}
 fn data_url(bytes:&[u8])->String{format!("data:image/jpeg;base64,{}",STANDARD.encode(bytes))}
+pub(crate) fn cdn_image(bytes:&[u8])->Result<String,String>{
+    let reader=ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_|"Формат обложки")?;
+    let (w,h)=reader.into_dimensions().map_err(|_|"Размер обложки")?;
+    if w>1024||h>1024{return Err("Слишком большая обложка".into())}
+    normalize_image(bytes,400).map(|jpg|data_url(&jpg))
+}
 fn normalize_image(bytes:&[u8],size:u32)->Result<Vec<u8>,String>{
     if bytes.is_empty()||bytes.len()>MAX_IMAGE_BYTES{return Err("Размер изображения превышает 24 МиБ или файл пуст".into());}
     let mut reader=ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_|"Не удалось распознать изображение")?;

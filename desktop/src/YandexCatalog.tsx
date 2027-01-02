@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, ChevronLeft, ChevronRight, LogOut, UserRound } from 'lucide-react';
 import { useApp } from './app';
 import { message, trackCount, type Profile, type RemotePlaylist, type RemoteTrack } from './model';
-import { Art } from './TrackCover';
+import { Art, TrackCover } from './TrackCover';
 import { Empty, Filter, Icon, matches, Meta, TrackList } from './ui';
 
 type Result = { tracks: RemoteTrack[]; page: number; lastPage: number };
@@ -283,7 +283,7 @@ export function RemotePlaylists() {
             go('remotePlaylist');
           }}
         >
-          <Art index={i + 5} />
+          {p.coverUrl ? <TrackCover url={p.coverUrl} /> : <Art index={i + 5} />}
           <Meta title={p.title} artist={p.count === null ? 'Яндекс Музыка' : trackCount(p.count)} />
         </button>
       ))}

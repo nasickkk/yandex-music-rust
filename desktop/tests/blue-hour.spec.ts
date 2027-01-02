@@ -275,3 +275,21 @@ test('dragging previews sound before release, writes once and leaves transport e
   expect(Number(await range.inputValue())).toBe(final.value);
   expect(errors).toEqual([]);
 });
+
+test('covers use bounded IPC, resolve missing metadata and reuse active artwork', async ({ page }) => {
+  const errors = await launch(page);
+  await button(page, 'Слушать').click();
+  const cover = page.locator('footer .cover img');
+  await expect(cover).toHaveAttribute('src', /^data:image/);
+  await expect(page.locator('.tiles img').first()).toHaveAttribute('src', /^data:image/);
+  const requests = () =>
+    page.evaluate(() => (window as any).artRequests as { trackId: string; hint: string | null }[]);
+  await expect
+    .poll(async () => (await requests()).some((r) => r.trackId === '2' && r.hint === null))
+    .toBe(true);
+  await button(page, 'Следующий трек волны').click();
+  await button(page, 'Открыть визуализатор').click();
+  await expect(page.locator('.orb img')).toHaveAttribute('src', /^data:image/);
+  expect((await requests()).filter((r) => r.trackId === '2')).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
