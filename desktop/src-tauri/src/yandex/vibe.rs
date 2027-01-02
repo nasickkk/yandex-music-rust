@@ -141,7 +141,7 @@ pub async fn yandex_vibe(
     static RUN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let ids = validated(ids, count)?;
     let _run = RUN.try_acquire().map_err(|_| "Подборка уже создаётся")?;
-    let _account = state.1.read().await;
+    let _account = state.account.read().await;
     let c = library_client().await?;
     let liked: HashSet<_> = library_request(c.liked_track_ids())
         .await?

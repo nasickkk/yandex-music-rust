@@ -31,7 +31,7 @@ function loadCover(
   if (hit) {
     cache.delete(key);
     cache.set(key, hit);
-    if (priority && waiting.has(key)) {
+    if (priority && active < 3 && waiting.has(key)) {
       const request = waiting.get(key)!;
       waiting.delete(key);
       request.start();
@@ -62,7 +62,7 @@ function loadCover(
           startNext();
         });
     };
-    if (priority || active < 2) start();
+    if (active < (priority ? 3 : 2)) start();
     else waiting.set(key, { start, cancel: () => resolve(null) });
   });
   cache.set(key, task);

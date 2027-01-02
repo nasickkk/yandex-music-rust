@@ -12,7 +12,7 @@ fn http_client() -> Result<&'static reqwest::Client,String> {
 }
 
 
-fn allowed_url(raw: &str) -> Result<reqwest::Url, String> {
+pub(crate) fn allowed_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "Некорректный адрес аудиопотока")?;
     let host = url.host_str().unwrap_or("");
     let allowed = ["yandex.net", "yandex.ru", "yandex.com"].iter()
