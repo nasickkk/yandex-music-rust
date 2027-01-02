@@ -234,7 +234,7 @@ export function Favorites() {
       {online ? (
         <RemoteFavorites />
       ) : favs.length ? (
-        <TrackList items={favs} list={favs} />
+        <TrackList items={favs} list={favs} localLikes />
       ) : (
         <Empty title="Сохраните любимые треки">
           <p>Отметьте трек сердцем в библиотеке.</p>

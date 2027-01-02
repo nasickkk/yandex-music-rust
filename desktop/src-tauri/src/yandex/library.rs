@@ -1,5 +1,5 @@
 use super::{
-    client, library_client, library_request, safe_cover, stored, CatalogTrack, YandexState,
+    library_client, library_request, safe_cover, CatalogTrack, YandexState,
 };
 use serde::Serialize;
 use tauri::State;
@@ -24,8 +24,8 @@ pub struct RemotePlaylist {
 #[tauri::command]
 pub async fn yandex_liked_ids(state: State<'_, YandexState>) -> Result<Vec<String>, String> {
     let _guard = state.account.read().await;
-    let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
-    let client = client(&token)?;
+    // Account lookup initializes the UID required by ya-music library calls.
+    let client = library_client().await?;
     library_request(client.liked_track_ids()).await
 }
 

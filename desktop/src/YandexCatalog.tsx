@@ -239,7 +239,7 @@ function useCatalogRequest<T>(load: () => Promise<T>, dependencies: unknown[]) {
   return { data, status };
 }
 export function RemoteFavorites() {
-  const { profile, likesRevision, setRemoteLikes } = useApp();
+  const { profile, likesRevision, likesSyncing, refreshLikes, pending } = useApp();
   const [mix, setMix] = useState(false);
   const [page, setPage] = useState(0);
   const { data, status } = useCatalogRequest(
@@ -252,7 +252,6 @@ export function RemoteFavorites() {
       setPage(page - 1);
       return;
     }
-    setRemoteLikes((old) => ({ ...old, ...Object.fromEntries(data.tracks.map((t) => [t.id, true])) }));
   }, [data]);
   if (!profile) return <SignIn />;
   const pager = data ? (
@@ -273,16 +272,18 @@ export function RemoteFavorites() {
         {pager}
       </VibeGenerator>
     );
-  if (!data) return status;
-  return data.total ? (
-    <>
-      {data.total >= 5 && <button onClick={() => setMix(true)}>Плейлист по вайбу</button>}
+  return <>
+    <div className="actions">
+      <button disabled={pending || likesSyncing} onClick={() => void refreshLikes()}>
+        {likesSyncing ? 'Обновляем…' : 'Обновить избранное'}
+      </button>
+      {!!data && data.total >= 5 && <button onClick={() => setMix(true)}>Плейлист по вайбу</button>}
+    </div>
+    {!data ? status : data.total ? <>
       <TrackList items={data.tracks} remoteList />
       {pager}
-    </>
-  ) : (
-    <Empty title="В избранном пока нет треков" />
-  );
+    </> : <Empty title="В избранном пока нет треков" />}
+  </>;
 }
 export function RemotePlaylists() {
   const { profile, go, setRemoteList } = useApp();

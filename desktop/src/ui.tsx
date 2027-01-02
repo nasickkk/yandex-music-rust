@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useApp } from './app';
 import { TrackCover } from './TrackCover';
-import { clock, isSaved, trackKey, type Track, type LibraryTrack } from './model';
+import { clock, isSaved, trackKey, yandexId, type Track, type LibraryTrack, type RemoteTrack } from './model';
 
 export function Icon({
   label,
@@ -55,18 +55,20 @@ export function Meta({ title, artist }: { title: string; artist?: string | null 
     </span>
   );
 }
-export function Like({ track }: { track: Track }) {
-  const { like, liked, pending } = useApp();
-  const active = liked(track);
-  const place = isSaved(track) ? 'библиотеки' : 'Яндекса';
+export function Like({ track, localOnly = false }: { track: Track; localOnly?: boolean }) {
+  const { like, liked, pending, profile, likesReady, likesSyncing } = useApp();
+  const cloud = !localOnly && !!yandexId(track);
+  const active = liked(track, localOnly);
+  const place = cloud ? 'Яндекса' : 'библиотеки';
   const label = active ? 'Убрать из избранного ' : 'Добавить в избранное ';
   return (
     <Icon
       label={label + place + ' · ' + track.title}
       className={active ? 'liked' : ''}
-      disabled={pending}
+      disabled={pending || (cloud && (!profile || !likesReady || likesSyncing))}
+      title={cloud && !profile ? 'Подключите Яндекс Музыку' : cloud && !likesReady ? 'Обновите избранное Яндекса' : label + place + ' · ' + track.title}
       aria-pressed={active}
-      onClick={() => like(track)}
+      onClick={() => like(track, localOnly)}
     >
       <Heart size={19} fill={active ? 'currentColor' : 'none'} />
     </Icon>
@@ -89,12 +91,14 @@ export function TrackList({
   playlist,
   queue = false,
   remoteList = false,
+  localLikes = false,
 }: {
   items: Track[];
   list?: LibraryTrack[];
   playlist?: number;
   queue?: boolean;
   remoteList?: boolean;
+  localLikes?: boolean;
 }) {
   const { player, isCurrent, setModal } = useApp();
   const [limit, setLimit] = useState(60);
@@ -113,7 +117,7 @@ export function TrackList({
           )
             player.transport('toggle');
           else if (isSaved(t)) void player.playQueue(t, list);
-          else if (remoteList) void player.playRemote(t, items.filter((x) => !isSaved(x)), player.remoteQueue?.repeatMode);
+          else if (remoteList) void player.playRemote(t, items.filter((x): x is RemoteTrack => !isSaved(x)), player.remoteQueue?.repeatMode);
           else void player.playRemote(t);
         };
         return (
@@ -142,7 +146,7 @@ export function TrackList({
               {local ? <HardDrive size={17} /> : <Cloud size={18} />}
             </span>
             {!isSaved(t) && <time>{t.durationMs ? clock(t.durationMs / 1000) : '—'}</time>}
-            <Like track={t} />
+            <Like track={t} localOnly={localLikes} />
             <Icon
               label={'Действия · ' + t.title}
               onClick={() => setModal({ type: 'track', track: t, playlist })}

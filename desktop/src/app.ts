@@ -6,6 +6,7 @@ import {
   isSaved,
   message,
   trackKey,
+  yandexId,
   type LibraryTrack,
   type Modal,
   type Page,
@@ -49,6 +50,11 @@ export function useAppState() {
   const [appearance, setAppearance] = useState<AppearanceState>({ style: defaults, background: null });
   const [remoteLikes, setRemoteLikes] = useState<Record<string, boolean>>({});
   const [likesRevision, setLikesRevision] = useState(0);
+  const [likesReady, setLikesReady] = useState(false);
+  const [likesSyncing, setLikesSyncing] = useState(false);
+  const likesEpoch = useRef(0);
+  const likesInFlight = useRef(false);
+  const lastLikesRefresh = useRef(0);
   function notify(value: string) {
     clearTimeout(timer.current);
     setNotice(value);
@@ -99,19 +105,43 @@ export function useAppState() {
       live = false;
     };
   }, [version]);
-  // A full ID list keeps heart state correct even for tracks outside the first page.
+  // Replace the entire snapshot so removals made in another client are visible.
+  // Never apply a response from an earlier account or during a cloud mutation.
+  async function refreshLikes() {
+    if (!profile || likesInFlight.current || locked.current) return;
+    const epoch = ++likesEpoch.current;
+    likesInFlight.current = true;
+    setLikesSyncing(true);
+    lastLikesRefresh.current = Date.now();
+    try {
+      const ids = await invoke<string[]>('yandex_liked_ids');
+      if (epoch !== likesEpoch.current) return;
+      setRemoteLikes(Object.fromEntries(ids.map((id) => [id.split(':')[0], true])));
+      setLikesReady(true);
+      setLikesRevision((v) => v + 1);
+    } catch (e) {
+      if (epoch === likesEpoch.current) {
+        setLikesReady(false);
+        notify('Не удалось обновить избранное Яндекса: ' + message(e));
+      }
+    } finally {
+      if (epoch === likesEpoch.current) {
+        likesInFlight.current = false;
+        setLikesSyncing(false);
+      }
+    }
+  }
   useEffect(() => {
     if (!profile) return;
-    let live = true;
-    invoke<string[]>('yandex_liked_ids')
-      .then((ids) => {
-        if (live) setRemoteLikes((old) => ({ ...Object.fromEntries(ids.map((id) => [id, true])), ...old }));
-      })
-      .catch(() => {
-        if (live) notify('Не удалось обновить отметки избранного Яндекса');
-      });
+    void refreshLikes();
+    const focus = () => {
+      if (Date.now() - lastLikesRefresh.current >= 30000) void refreshLikes();
+    };
+    window.addEventListener('focus', focus);
     return () => {
-      live = false;
+      window.removeEventListener('focus', focus);
+      likesEpoch.current++;
+      likesInFlight.current = false;
     };
   }, [profile]);
   function go(next: Page) {
@@ -206,25 +236,39 @@ export function useAppState() {
     player.resetAccount();
     resetCovers();
     setRemoteList(undefined);
+    likesEpoch.current++;
+    likesInFlight.current = false;
+    lastLikesRefresh.current = 0;
     setRemoteLikes({});
+    setLikesReady(false);
+    setLikesSyncing(false);
     setLikesRevision((v) => v + 1);
     notify(next ? 'Яндекс Музыка подключена' : 'Аккаунт отключён');
     go('wave');
   }
-  function liked(track: Track) {
-    return isSaved(track) ? track.favorite : !!remoteLikes[track.id];
+  function localFavorite(track: LibraryTrack) {
+    return tracks.find((t) => t.id === track.id)?.favorite ?? track.favorite;
   }
-  function like(track: Track) {
-    void run(async () => {
-      if (isSaved(track)) await mutate('library_favorite', { id: track.id, favorite: !track.favorite });
-      else {
+  function liked(track: Track, localOnly = false) {
+    const id = yandexId(track);
+    if (!localOnly && id) return !!remoteLikes[id.split(':')[0]];
+    return isSaved(track) && localFavorite(track);
+  }
+  function like(track: Track, localOnly = false) {
+    const id = yandexId(track);
+    if (!localOnly && id) {
+      if (!profile || !likesReady || likesInFlight.current) return;
+      void run(async () => {
+        const key = id.split(':')[0];
         const next = !liked(track);
-        await invoke('yandex_set_like', { trackId: track.id, liked: next });
-        setRemoteLikes((old) => ({ ...old, [track.id]: next }));
+        await invoke('yandex_set_like', { trackId: id, liked: next });
+        setRemoteLikes((old) => ({ ...old, [key]: next }));
         setLikesRevision((v) => v + 1);
         notify(next ? 'Добавлено в избранное Яндекса' : 'Удалено из избранного Яндекса');
-      }
-    });
+      });
+    } else if (isSaved(track)) {
+      void run(() => mutate('library_favorite', { id: track.id, favorite: !localFavorite(track) }));
+    }
   }
   function saveTrack(track: RemoteTrack) {
     void run(() =>
@@ -304,7 +348,9 @@ export function useAppState() {
     saveTrack,
     addToPlaylist,
     createPlaylistWithTrack,
-    setRemoteLikes,
+    likesReady,
+    likesSyncing,
+    refreshLikes,
     likesRevision,
     isCurrent,
   };

@@ -81,6 +81,8 @@ function Options({ data: m }: { data: Modal }) {
     importMusic,
     setModal,
     saveTrack,
+    liked,
+    like,
     addToPlaylist,
     createPlaylistWithTrack,
     replace,
@@ -316,6 +318,11 @@ function Options({ data: m }: { data: Modal }) {
       {!isSaved(t) && (
         <button onClick={() => saveTrack(t)}>
           <ArrowDownToLine />В мою библиотеку
+        </button>
+      )}
+      {isSaved(t) && id && (
+        <button onClick={() => like(t, true)}>
+          <CheckCircle2 />{liked(t, true) ? 'Убрать из избранного библиотеки' : 'В избранное библиотеки'}
         </button>
       )}
       {isSaved(t) && m.playlist !== undefined && (

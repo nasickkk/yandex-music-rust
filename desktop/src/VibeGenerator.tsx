@@ -136,7 +136,7 @@ export function VibeGenerator({
         )}
       </section>
       {result ? (
-        <TrackList items={result} />
+        <TrackList items={result} remoteList />
       ) : (
         <>
           {tracks?.map((t) => {

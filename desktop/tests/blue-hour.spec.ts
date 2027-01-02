@@ -544,3 +544,24 @@ test('wave history replay uses ordinary playback without advancing recommendatio
   expect(await page.evaluate(() => (window as any).calls.filter((c: string) => c === 'yandex_wave_next').length)).toBe(2);
   expect(errors).toEqual([]);
 });
+
+
+test('cloud likes stay consistent across saved tracks and remote catalogue', async ({ page }) => {
+  const errors = await launch(page);
+  await button(page, 'Библиотека').click();
+  const row = page.locator('main .track-row').filter({ hasText: 'На исходе' });
+  await row.getByRole('button', { name: 'Добавить в избранное Яндекса · На исходе', exact: true }).click();
+  await expect(row.getByRole('button', { name: 'Убрать из избранного Яндекса · На исходе', exact: true })).toBeVisible();
+  await button(page, 'Избранное').click();
+  await expect(page.locator('main .track-row').filter({ hasText: 'На исходе' })).toBeVisible();
+  // Simulate an unlike in another client, then explicitly refresh.
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('yandex_set_like', { trackId: '1', liked: false }));
+  await button(page, 'Обновить избранное').click();
+  await expect(page.locator('main .track-row').filter({ hasText: 'На исходе' })).toHaveCount(0);
+  await button(page, 'Библиотека').click();
+  await expect(row.getByRole('button', { name: 'Добавить в избранное Яндекса · На исходе', exact: true })).toBeEnabled();
+  await button(page, 'Избранное').click();
+  await button(page, 'Из библиотеки').click();
+  await expect(page.locator('main .track-row').filter({ hasText: 'На исходе' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
