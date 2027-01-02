@@ -85,6 +85,7 @@ test('signal, pause, transport, volume and seek', async ({ page }) => {
     page.evaluate(() => (window as any).calls.filter((c: string) => c === 'bass_level').length);
   await click('Слушать');
   await expect.poll(signal).toBe(true);
+  await expect(page.locator('.kicker .bars i').first()).toHaveAttribute('style', /scaleY/);
   await page.evaluate(() => {
     (window as any).bass = 0;
   });
@@ -94,6 +95,7 @@ test('signal, pause, transport, volume and seek', async ({ page }) => {
   });
   await expect.poll(signal).toBe(true);
   await click('Пауза');
+  await expect(page.locator('.kicker .bars i').first()).not.toHaveAttribute('style', /scaleY/);
   await expect.poll(signal).toBe(false);
   const stopped = await calls();
   await page.waitForTimeout(350);

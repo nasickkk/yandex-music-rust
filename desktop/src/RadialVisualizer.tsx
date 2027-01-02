@@ -98,6 +98,8 @@ export function RadialVisualizer({
         c.fillRect(r * cos(angle), r * sin(angle), dot, dot);
       }
     }
+    const bars = el.closest('.hero')?.querySelectorAll<HTMLElement>('.kicker .bars i');
+    const resetBars = () => bars?.forEach((bar) => bar.style.removeProperty('transform'));
     const draw = (now: number) => {
       if (disposed || !visible || document.hidden || !playing) return;
       frame = requestAnimationFrame(draw);
@@ -111,11 +113,23 @@ export function RadialVisualizer({
         history[0] = smooth;
         phase += dt * (0.6 + smooth);
       }
+      if (!motion.matches)
+        bars?.forEach((bar, i) => {
+          const energy = history[i * 2] ?? 0;
+          bar.style.transform = 'scaleY(' + (0.5 + energy * (i % 2 ? 0.68 : 1.04)).toFixed(2) + ')';
+        });
+      else resetBars();
       paint(ctx);
     };
+    let poll: number | undefined;
     function resume() {
       cancelAnimationFrame(frame);
-      if (visible && !document.hidden && playing) frame = requestAnimationFrame(draw);
+      window.clearInterval(poll);
+      resetBars();
+      if (visible && !document.hidden && playing) {
+        frame = requestAnimationFrame(draw);
+        poll = window.setInterval(readLevel, 50);
+      }
     }
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
@@ -123,24 +137,23 @@ export function RadialVisualizer({
     });
     observer.observe(el);
     document.addEventListener('visibilitychange', resume);
-    const poll = playing
-      ? window.setInterval(() => {
-          if (!visible || document.hidden || pending) return;
-          pending = true;
-          void invoke<number>('bass_level', { attempt })
-            .then((v) => {
-              level = Number.isFinite(v) ? Math.min(1, Math.max(0, v * 3.6)) : 0;
-            })
-            .catch(() => {
-              level = 0;
-            })
-            .finally(() => {
-              pending = false;
-            });
-        }, 50)
-      : undefined;
+    function readLevel() {
+      if (!visible || document.hidden || pending) return;
+      pending = true;
+      void invoke<number>('bass_level', { attempt })
+        .then((v) => {
+          level = Number.isFinite(v) ? Math.min(1, Math.max(0, v * 3.6)) : 0;
+        })
+        .catch(() => {
+          level = 0;
+        })
+        .finally(() => {
+          pending = false;
+        });
+    }
     return () => {
       disposed = true;
+      resetBars();
       clearInterval(poll);
       cancelAnimationFrame(frame);
       observer.disconnect();
