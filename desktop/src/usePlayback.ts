@@ -14,6 +14,27 @@ export type RadioMode =
     }
   | { kind: 'track' | 'artist'; trackId: string };
 type RepeatMode = 'off' | 'all' | 'one';
+type RemoteQueue = { tracks: RemoteTrack[]; selectedId: string; repeatMode: RepeatMode };
+const nextRepeat = (mode: RepeatMode): RepeatMode => mode === 'off' ? 'all' : mode === 'all' ? 'one' : 'off';
+
+// Keep the played prefix and current track stable; only mix upcoming tracks.
+function shuffleUpcoming<T>(rows: T[], selected: number): T[] {
+  const result = [...rows];
+  const start = Math.max(0, selected + 1);
+  for (let i = result.length - 1; i > start; i--) {
+    const j = start + Math.floor(Math.random() * (i - start + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+function remoteNext(queue: RemoteQueue | undefined, delta: number, automatic = false): RemoteTrack | undefined {
+  if (!queue) return;
+  const index = queue.tracks.findIndex((t) => t.id === queue.selectedId);
+  if (index < 0) return;
+  if (automatic && queue.repeatMode === 'one') return queue.tracks[index];
+  const n = index + delta;
+  return queue.repeatMode === 'all' ? queue.tracks[(n + queue.tracks.length) % queue.tracks.length] : queue.tracks[n];
+}
 type QueueState = { tracks: LibraryTrack[]; selectedId: number | null; repeatMode: RepeatMode };
 type WaveRun = { generation: number; attempt: number; source: 'local' | 'yandex' };
 export type WaveNext = {
@@ -55,6 +76,8 @@ export function usePlayback(
   const loading = useRef(false);
   const [queue, setQueue] = useState<QueueState>({ tracks: [], selectedId: null, repeatMode: 'off' });
   const [queueAttempt, setQueueAttempt] = useState<number>();
+  const [remoteQueue, setRemoteQueue] = useState<RemoteQueue>();
+  const [waveHistory, setWaveHistory] = useState<RemoteTrack[]>([]);
   const queueRevision = useRef(0);
   useEffect(() => {
     let active = true;
@@ -129,6 +152,7 @@ export function usePlayback(
       const result = await invoke<AudioStatus>('audio_command', { action });
       setAudio(result);
       if (action.type === 'play') {
+        setRemoteQueue(undefined);
         setQueueAttempt(undefined);
         setCurrent(action.path);
         setRemote(undefined);
@@ -187,7 +211,12 @@ export function usePlayback(
     }
   }
 
-  function playRemote(track: RemoteTrack) {
+  function playRemote(track: RemoteTrack, list?: RemoteTrack[], repeat: RepeatMode = 'off') {
+    // Limit only the in-memory list, not the catalogue. Keep the requested item
+    // even when a caller supplies a list that does not contain it.
+    const distinct = new Map((list ?? [track]).map((t) => [t.id, t]));
+    if (!distinct.has(track.id)) distinct.set(track.id, track);
+    const rows = [...distinct.values()];
     return switchTo(async () => {
       const result = await invoke<AudioStatus>('yandex_play_track', { trackId: track.id });
       setAudio(result);
@@ -195,12 +224,36 @@ export function usePlayback(
       setCurrent(undefined);
       setRemote(track);
       setWaveRun(undefined);
+      setRemoteQueue({ tracks: rows, selectedId: track.id, repeatMode: repeat });
     });
+  }
+  function playRemoteNext(delta: number, automatic = false) {
+    const next = remoteNext(remoteQueue, delta, automatic);
+    if (next && remoteQueue) void playRemote(next, remoteQueue.tracks, remoteQueue.repeatMode);
+  }
+  function editRemoteQueue(shuffle: boolean) {
+    if (control.current || external || loading.current) return;
+    setRemoteQueue((q) => {
+      if (!q) return q;
+      return shuffle
+        ? { ...q, tracks: shuffleUpcoming(q.tracks, q.tracks.findIndex((t) => t.id === q.selectedId)) }
+        : { ...q, repeatMode: nextRepeat(q.repeatMode) };
+    });
+  }
+  function replayWaveHistory() {
+    // A replay is deliberately ordinary playback, not a new radio recommendation.
+    const previous = waveHistory[waveHistory.length - (remote?.id === waveHistory.at(-1)?.id ? 2 : 1)];
+    if (!previous) return;
+    const history = waveHistory;
+    void playRemote(previous, history);
+    notify('Повтор из истории. Мою волну можно продолжить на главной.');
   }
 
   function acceptWave(result: WaveNext) {
+    setRemoteQueue(undefined);
     setQueueAttempt(undefined);
     setAudio(result.audio);
+    if (result.source === 'yandex') setWaveHistory((old) => [...old, result.track].slice(-100));
     setCurrent(undefined);
     setRemote(result.track);
     setRadio({ generation: result.generation, tracks: result.upcoming });
@@ -253,6 +306,7 @@ export function usePlayback(
           ? await invoke<AudioStatus>('audio_command', { action: { type: 'play', path: track.sourceId } })
           : await invoke<AudioStatus>('yandex_play_track', { trackId: track.sourceId });
       setAudio(result);
+      setRemoteQueue(undefined);
       setQueueAttempt(undefined);
       setWaveRun(undefined);
       if (track.sourceKind === 'local') {
@@ -296,11 +350,7 @@ export function usePlayback(
     setError('');
     try {
       if (shuffle) {
-        const tracks = [...queue.tracks];
-        for (let i = tracks.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
-        }
+        const tracks = shuffleUpcoming(queue.tracks, queue.tracks.findIndex((t) => t.id === queue.selectedId));
         setQueue(
           await invoke<QueueState>('queue_replace', {
             ids: tracks.map((t) => t.id),
@@ -309,8 +359,7 @@ export function usePlayback(
           })
         );
       } else {
-        const repeat: RepeatMode =
-          queue.repeatMode === 'off' ? 'all' : queue.repeatMode === 'all' ? 'one' : 'off';
+        const repeat = nextRepeat(queue.repeatMode);
         await invoke('queue_repeat', { repeat });
         setQueue((q) => ({ ...q, repeatMode: repeat }));
       }
@@ -376,7 +425,8 @@ export function usePlayback(
         else if (queueAttempt === result.attempt) {
           const track = queueNext(1, true);
           if (track) void playQueue(track);
-        } else if (next) void audioAction({ type: 'play', path: next });
+        } else if (remoteQueue) playRemoteNext(1, true);
+        else if (next) void audioAction({ type: 'play', path: next });
       }
     }
   );
@@ -411,11 +461,14 @@ export function usePlayback(
     }
     if (action === 'next') {
       if (waveRun) void playWave(waveRun.generation, waveRun.attempt, true);
+      else if (remoteQueue) playRemoteNext(1);
       else step(1);
       return;
     }
     if (action === 'previous') {
-      if (!waveRun) step(-1);
+      if (waveRun) replayWaveHistory();
+      else if (remoteQueue) playRemoteNext(-1);
+      else step(-1);
       return;
     }
     if (action === 'toggle' && audio.phase === 'playing') {
@@ -435,7 +488,7 @@ export function usePlayback(
         return;
       }
     }
-    if (remote) void playRemote(remote);
+    if (remote) void playRemote(remote, remoteQueue?.tracks, remoteQueue?.repeatMode);
     else if (current) void audioAction({ type: 'play', path: current });
   }
   mediaAction.current = transport;
@@ -507,6 +560,7 @@ export function usePlayback(
       } else {
         const data = await invoke<RadioPage>('yandex_wave_start', { mode: mode ?? null });
         setWaveRun(undefined);
+        setWaveHistory([]);
         setStation(mode ?? { kind: 'personal' });
         setRadio(data);
         if (action === 'listen') await playWave(data.generation);
@@ -520,6 +574,8 @@ export function usePlayback(
   }
   function resetAccount() {
     setRadio(undefined);
+    setRemoteQueue(undefined);
+    setWaveHistory([]);
     setStation({ kind: 'personal' });
     setWaveRun(undefined);
     if (remote) {
@@ -529,11 +585,13 @@ export function usePlayback(
       setAudio((a) => ({ ...a, position: 0, duration: null, phase: 'idle' }));
     }
   }
-  const canPrevious =
-    !waveRun && (queueAttempt !== undefined ? !!queueNext(-1) : !!current && files.indexOf(current) > 0);
-  const canNext =
-    !!waveRun ||
-    (queueAttempt !== undefined ? !!queueNext(1) : !!current && files.indexOf(current) < files.length - 1);
+  const canPrevious = waveRun
+    ? waveHistory.length > (remote?.id === waveHistory.at(-1)?.id ? 1 : 0)
+    : remoteQueue ? !!remoteNext(remoteQueue, -1)
+    : queueAttempt !== undefined ? !!queueNext(-1) : !!current && files.indexOf(current) > 0;
+  const canNext = !!waveRun ||
+    (remoteQueue ? !!remoteNext(remoteQueue, 1)
+      : queueAttempt !== undefined ? !!queueNext(1) : !!current && files.indexOf(current) < files.length - 1);
   const selected = queue.tracks.find((t) => t.id === queue.selectedId) ?? queue.tracks[0];
   const currentTrack =
     queueAttempt !== undefined &&
@@ -550,6 +608,9 @@ export function usePlayback(
     queue,
     queueAttempt,
     editQueue,
+    remoteQueue,
+    editRemoteQueue,
+    waveHistory,
     selected,
     transport,
     radio,

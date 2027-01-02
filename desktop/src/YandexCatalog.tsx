@@ -183,7 +183,7 @@ export function SearchPage() {
         ) : result ? (
           <>
             <h2 className="results">Результаты по запросу «{request.query}»</h2>
-            {result.tracks.length ? <TrackList items={result.tracks} /> : <Empty title="Ничего не найдено" />}
+            {result.tracks.length ? <TrackList items={result.tracks} remoteList /> : <Empty title="Ничего не найдено" />}
             <Pager
               page={result.page}
               total={result.lastPage + 1}
@@ -277,7 +277,7 @@ export function RemoteFavorites() {
   return data.total ? (
     <>
       {data.total >= 5 && <button onClick={() => setMix(true)}>Плейлист по вайбу</button>}
-      <TrackList items={data.tracks} />
+      <TrackList items={data.tracks} remoteList />
       {pager}
     </>
   ) : (
@@ -333,7 +333,7 @@ export function RemotePlaylistPage() {
       {!tracks ? (
         status
       ) : tracks.length ? (
-        <TrackList items={tracks} />
+        <TrackList items={tracks} remoteList />
       ) : (
         <Empty title="В плейлисте нет треков" />
       )}

@@ -121,7 +121,7 @@ export function Player() {
   }
   const transport = (
     <div className="transport">
-      {!compact && <ShuffleIcon disabled={!!p.mediaTitle && p.queueAttempt === undefined} />}
+      {!compact && <ShuffleIcon remote={!!p.remoteQueue} disabled={!!p.mediaTitle && p.queueAttempt === undefined && !p.remoteQueue} />}
       <Icon label="Предыдущий трек" disabled={busy || !p.canPrevious} onClick={() => p.transport('previous')}>
         <SkipBack className="solid" />
       </Icon>
@@ -131,7 +131,7 @@ export function Player() {
       <Icon label="Следующий трек" disabled={busy || !p.canNext} onClick={() => p.transport('next')}>
         <SkipForward className="solid" />
       </Icon>
-      {!compact && <RepeatIcon disabled={!!p.mediaTitle && p.queueAttempt === undefined} />}
+      {!compact && <RepeatIcon remote={!!p.remoteQueue} disabled={!!p.mediaTitle && p.queueAttempt === undefined && !p.remoteQueue} />}
     </div>
   );
   const stop = (

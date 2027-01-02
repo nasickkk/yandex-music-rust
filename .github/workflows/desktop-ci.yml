@@ -42,7 +42,7 @@ jobs:
       - run: npm run tauri icon -- app-icon.svg
       - run: npm run build
       - run: npx playwright install chromium
-      - run: npm run test:ui -- --grep "playlist picker adds remote|artist catalogue uses exact IDs"
+      - run: npm run test:ui -- --grep "playlist picker adds remote|artist catalogue uses exact IDs|remote list transport advances|wave history replay"
       - run: node --test youtube-player/bridge.test.mjs
       - run: node --check youtube-player/player.mjs
       - run: node --experimental-strip-types --test src/brand-trigger.test.mjs

@@ -244,27 +244,27 @@ export function Favorites() {
     </>
   );
 }
-export function RepeatIcon({ disabled = false }: { disabled?: boolean }) {
+export function RepeatIcon({ disabled = false, remote = false }: { disabled?: boolean; remote?: boolean }) {
   const { player: p } = useApp();
-  const mode = p.queue.repeatMode;
+  const mode = remote ? p.remoteQueue?.repeatMode ?? 'off' : p.queue.repeatMode;
   return (
     <Icon
       label={'Повтор: ' + { off: 'выкл.', all: 'все', one: 'один' }[mode]}
       aria-pressed={!disabled && mode !== 'off'}
       disabled={disabled || p.busy || !!p.external}
-      onClick={() => void p.editQueue(false)}
+      onClick={() => remote ? p.editRemoteQueue(false) : void p.editQueue(false)}
     >
       {mode === 'one' ? <Repeat1 size={19} /> : <Repeat size={19} />}
     </Icon>
   );
 }
-export function ShuffleIcon({ disabled = false }: { disabled?: boolean }) {
+export function ShuffleIcon({ disabled = false, remote = false }: { disabled?: boolean; remote?: boolean }) {
   const { player: p } = useApp();
   return (
     <Icon
       label="Перемешать очередь"
-      disabled={disabled || p.busy || p.queue.tracks.length < 2 || !!p.external}
-      onClick={() => void p.editQueue(true)}
+      disabled={disabled || p.busy || !!p.external || (remote ? !p.remoteQueue || p.remoteQueue.tracks.length - p.remoteQueue.tracks.findIndex((t) => t.id === p.remoteQueue!.selectedId) < 3 : p.queue.tracks.length - p.queue.tracks.findIndex((t) => t.id === p.queue.selectedId) < 3)}
+      onClick={() => remote ? p.editRemoteQueue(true) : void p.editQueue(true)}
     >
       <Shuffle size={18} />
     </Icon>
@@ -272,13 +272,14 @@ export function ShuffleIcon({ disabled = false }: { disabled?: boolean }) {
 }
 export function Queue() {
   const { player: p, go } = useApp();
-  const [wave, setWave] = useState(!!p.waveRun);
+  const [tab, setTab] = useState<'library' | 'wave' | 'remote' | 'history'>(p.waveRun ? 'wave' : p.remoteQueue ? 'remote' : 'library');
+  const wave = tab === 'wave';
   const tracks = p.queue.tracks;
   return (
     <>
       <div className="page-title">
         <h1>Очередь</h1>
-        {!wave && tracks.length > 0 && (
+        {tab === 'library' && tracks.length > 0 && (
           <div className="actions">
             <ShuffleIcon />
             <RepeatIcon />
@@ -293,15 +294,20 @@ export function Queue() {
           </div>
         )}
       </div>
+      {tab === 'remote' && p.remoteQueue && <div className="actions"><ShuffleIcon remote /><RepeatIcon remote /></div>}
       <div className="tabs">
-        <button className={!wave ? 'selected' : ''} onClick={() => setWave(false)}>
+        <button className={tab === 'library' ? 'selected' : ''} onClick={() => setTab('library')}>
           Из библиотеки · {tracks.length}
         </button>
-        <button className={wave ? 'selected' : ''} onClick={() => setWave(true)}>
+        <button className={wave ? 'selected' : ''} onClick={() => setTab('wave')}>
           Моя волна
         </button>
+        <button className={tab === 'remote' ? 'selected' : ''} onClick={() => setTab('remote')}>Яндекс Музыка</button>
+        <button className={tab === 'history' ? 'selected' : ''} onClick={() => setTab('history')}>История волны</button>
       </div>
-      {wave ? (
+      {tab === 'remote' ? (p.remoteQueue?.tracks.length ? <TrackList items={p.remoteQueue.tracks} remoteList /> : <Empty title="Сетевая очередь пуста" />) :
+      tab === 'history' ? (p.waveHistory.length ? <><p>Повторное воспроизведение из истории приостанавливает волну и не считается новой рекомендацией.</p><TrackList items={[...p.waveHistory].reverse()} remoteList /></> : <Empty title="История волны пуста" />) :
+      wave ? (
         p.radio ? (
           <>
             <TrackList items={p.radio.tracks} />

@@ -88,11 +88,13 @@ export function TrackList({
   list,
   playlist,
   queue = false,
+  remoteList = false,
 }: {
   items: Track[];
   list?: LibraryTrack[];
   playlist?: number;
   queue?: boolean;
+  remoteList?: boolean;
 }) {
   const { player, isCurrent, setModal } = useApp();
   const [limit, setLimit] = useState(60);
@@ -111,6 +113,7 @@ export function TrackList({
           )
             player.transport('toggle');
           else if (isSaved(t)) void player.playQueue(t, list);
+          else if (remoteList) void player.playRemote(t, items.filter((x) => !isSaved(x)), player.remoteQueue?.repeatMode);
           else void player.playRemote(t);
         };
         return (

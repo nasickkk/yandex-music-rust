@@ -88,7 +88,7 @@ function ArtistContent({ id }: { id: string }) {
       <button className={tab === 'albums' ? 'selected' : ''} onClick={() => setTab('albums')}>Альбомы</button>
     </div>
     {tab === 'tracks' ? tracks.data ? <>
-      {tracks.data.items.length ? <TrackList key={trackPage} items={tracks.data.items} /> : <Empty title="Треки не найдены" />}
+      {tracks.data.items.length ? <TrackList key={trackPage} items={tracks.data.items} remoteList /> : <Empty title="Треки не найдены" />}
       <Pages page={trackPage} hasNext={tracks.data.hasNext} change={setTrackPage} />
     </> : <Loading {...tracks} /> : albums.data ? <>
       {albums.data.items.length ? <div className="art-grid">{albums.data.items.map((a) => (
@@ -111,7 +111,7 @@ export function AlbumPage() {
   return <><button className="back" onClick={() => go(albumBack)}><ArrowLeft />Назад</button>
     {!profile || !albumId ? <Empty title="Альбом недоступен" /> : a ? <>
       <div className="album-head"><TrackCover url={a.coverUrl} /><div><h1>{a.title}</h1><p>{[a.artists, a.year].filter(Boolean).join(' · ')}</p></div></div>
-      {a.tracks.length ? <TrackList items={a.tracks} /> : <Empty title="В альбоме нет треков" />}
+      {a.tracks.length ? <TrackList items={a.tracks} remoteList /> : <Empty title="В альбоме нет треков" />}
     </> : <Loading {...request} />}
   </>;
 }

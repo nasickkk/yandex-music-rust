@@ -506,3 +506,41 @@ test('artist catalogue uses exact IDs, album navigation and track playback', asy
   await expect(page.locator('main h1')).toHaveText('Мира Ли');
   expect(errors).toEqual([]);
 });
+
+
+test('remote list transport advances, repeats and returns to a previous track', async ({ page }) => {
+  const errors = await launch(page);
+  await button(page, 'Плейлисты').click();
+  await button(page, 'Яндекс Музыка').click();
+  await page.locator('.tile').filter({ hasText: 'Вечер' }).click();
+  await button(page, 'Слушать · После дождя').click();
+  await expect(page.locator('footer')).toContainText('После дождя');
+  await button(page, 'Следующий трек').click();
+  await expect(page.locator('footer')).toContainText('Тихая вода');
+  await button(page, 'Предыдущий трек').click();
+  await expect(page.locator('footer')).toContainText('После дождя');
+  await button(page, 'Повтор: выкл.').click();
+  await button(page, 'Повтор: все').click();
+  await expect(button(page, 'Повтор: один')).toBeVisible();
+  await page.waitForFunction(() => !!(window as any).handlers['audio-progress']);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.handlers['audio-progress']({ payload: { attempt: 3, phase: 'ended', position: 234, duration: 234, volume: 0.62 } });
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).calls.filter((c: string) => c === 'yandex_play_track').length)).toBe(4);
+  await expect(page.locator('footer')).toContainText('После дождя');
+  expect(errors).toEqual([]);
+});
+
+test('wave history replay uses ordinary playback without advancing recommendations', async ({ page }) => {
+  const errors = await launch(page);
+  await button(page, 'Слушать').click();
+  await expect(page.locator('footer')).toContainText('После дождя');
+  await button(page, 'Следующий трек волны').click();
+  await expect(page.locator('footer')).toContainText('Тихая вода');
+  await button(page, 'Предыдущий трек').click();
+  await expect(page.locator('footer')).toContainText('После дождя');
+  await expect.poll(() => page.evaluate(() => (window as any).calls.filter((c: string) => c === 'yandex_play_track').length)).toBe(1);
+  expect(await page.evaluate(() => (window as any).calls.filter((c: string) => c === 'yandex_wave_next').length)).toBe(2);
+  expect(errors).toEqual([]);
+});
