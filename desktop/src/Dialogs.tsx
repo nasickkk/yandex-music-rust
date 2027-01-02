@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowDownToLine,
@@ -21,6 +21,49 @@ import { clock, isSaved, yandexId, type Modal } from './model';
 import { ArtForTrack, Icon, Meta } from './ui';
 import { PlaylistArt } from './TrackCover';
 
+import type { RadioMode } from './usePlayback';
+function StationOptions() {
+  const { player, go } = useApp();
+  const current = player.station.kind === 'personal' ? player.station : undefined;
+  const [mood, setMood] = useState(current?.mood ?? 'any');
+  const [diversity, setDiversity] = useState(current?.diversity ?? 'any');
+  const start = (mode: RadioMode) => {
+    go('wave');
+    void player.loadRadio('listen', mode);
+  };
+  return (
+    <>
+      <div className="station-options">
+        <label>
+          Музыка
+          <select value={diversity} onChange={(e) => setDiversity(e.target.value as typeof diversity)}>
+            <option value="any">Для меня</option>
+            <option value="favorite">Любимые треки</option>
+            <option value="discover">Незнакомая</option>
+            <option value="popular">Популярная</option>
+          </select>
+        </label>
+        <label>
+          Настроение
+          <select value={mood} onChange={(e) => setMood(e.target.value as typeof mood)}>
+            <option value="any">Любое</option>
+            <option value="calm">Спокойное</option>
+            <option value="active">Бодрое</option>
+            <option value="fun">Весёлое</option>
+            <option value="sad">Грустное</option>
+          </select>
+        </label>
+      </div>
+      <button
+        disabled={player.busy || !!player.external}
+        onClick={() => start({ kind: 'personal', mood, diversity })}
+      >
+        <AudioLines />
+        Запустить волну
+      </button>
+    </>
+  );
+}
 function Options({ data: m }: { data: Modal }) {
   const {
     player: p,
@@ -84,6 +127,7 @@ function Options({ data: m }: { data: Modal }) {
           <button onClick={() => go('account')}>Подключить аккаунт Яндекса</button>
         ) : (
           <>
+            <StationOptions />
             <button
               disabled={p.busy || !!p.waveRun}
               onClick={() => {
@@ -267,6 +311,31 @@ function Options({ data: m }: { data: Modal }) {
       )}
       {id && (
         <>
+          {profile && (
+            <>
+              <button
+                disabled={p.busy || !!p.external}
+                onClick={() => {
+                  go('wave');
+                  void p.loadRadio('listen', { kind: 'track', trackId: id });
+                }}
+              >
+                <AudioLines />
+                Волна по треку
+              </button>
+              <button
+                disabled={p.busy || !!p.external}
+                title="По первому исполнителю со страницей в каталоге"
+                onClick={() => {
+                  go('wave');
+                  void p.loadRadio('listen', { kind: 'artist', trackId: id });
+                }}
+              >
+                <AudioLines />
+                Волна по исполнителю
+              </button>
+            </>
+          )}
           <button onClick={() => replace(id)}>
             <Replace />
             Привязать версию

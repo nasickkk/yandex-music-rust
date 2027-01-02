@@ -114,6 +114,7 @@ export async function launch(page: Page, empty = false) {
             case 'yandex_wave_observe':
               return true;
             case 'yandex_wave_start':
+              w.station = p.mode;
               index = 0;
               return { generation: 1, tracks: await remote() };
             case 'yandex_wave_more':

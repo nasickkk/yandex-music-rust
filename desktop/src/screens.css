@@ -620,3 +620,13 @@ button.danger {
   display: flex;
   gap: 10px;
 }
+
+.station-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.station-options select {
+  padding: 10px 6px;
+}

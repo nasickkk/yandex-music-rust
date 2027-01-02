@@ -1,4 +1,5 @@
 pub mod covers;
+pub mod stations;
 use covers::safe_cover;
 use serde::Serialize;
 use crate::audio::{Action, AudioState, AudioStatus};
@@ -231,17 +232,28 @@ fn radio_page(cursor: &mut RadioCursor, generation: u64, batch: ya_music::WaveBa
 }
 
 #[tauri::command]
-pub async fn yandex_wave_start(state: State<'_, YandexState>) -> Result<RadioPage, String> {
+pub async fn yandex_wave_start(mode:Option<stations::Mode>, state: State<'_, YandexState>, audio:State<'_, AudioState>) -> Result<RadioPage, String> {
     let mut guard = state.0.lock().await;
     let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
     let c = client(&token)?;
     profile(&c).await?;
+    let seeds=mode.unwrap_or_default().seeds(&c).await?;
     let session = tokio::time::timeout(std::time::Duration::from_secs(20),
-        c.start_radio(&[ya_music::StationId::my_wave()]))
+        c.start_radio(&seeds))
         .await.map_err(|_| "Истекло время запуска Моей волны".to_string())?
         .map_err(api_error)?;
     let generation = guard.generation.checked_add(1).ok_or("Перезапустите приложение")?;
     if guard.cursor.as_ref().is_some_and(|c| c.external.is_some()) {return Err("Сначала завершите внешний источник".into())}
+    if let Some(old)=guard.cursor.as_mut(){
+        if let Some(active)=old.playing.as_ref(){
+            let (observed,_) = audio_snapshot(audio.inner()).await?;
+            if observed.attempt==active.engine_attempt {
+                let reason=if observed.phase=="ended" {EndReason::Finished} else {EndReason::Skipped};
+                if matches!(observed.phase,"playing"|"paused"){stop_remote(audio.inner()).await?;}
+                finish_feedback(old,&observed,reason).await;
+            }
+        }
+    }
     let mut cursor = RadioCursor { client: c, wave: Wave::new(session.id.clone()), session_id: session.id, seen: Default::default(), pending: Default::default(), playing: None, external: None, wave_started_attempted: false, feedback_warning: false };
     let page = radio_page(&mut cursor, generation, session.batch);
     guard.generation = generation;

@@ -6,6 +6,13 @@ import { useVolume } from './useVolume';
 import { useCurrentCover } from './TrackCover';
 import type { ExternalView, ExternalReply } from './YoutubeFrame';
 import { message, type LibraryTrack, type RemoteTrack, type RadioPage } from './model';
+export type RadioMode =
+  | {
+      kind: 'personal';
+      mood?: 'any' | 'active' | 'fun' | 'calm' | 'sad';
+      diversity?: 'any' | 'favorite' | 'discover' | 'popular';
+    }
+  | { kind: 'track' | 'artist'; trackId: string };
 type RepeatMode = 'off' | 'all' | 'one';
 type QueueState = { tracks: LibraryTrack[]; selectedId: number | null; repeatMode: RepeatMode };
 type WaveRun = { generation: number; attempt: number; source: 'local' | 'yandex' };
@@ -43,6 +50,7 @@ export function usePlayback(
     [tracks]
   );
   const [radio, setRadio] = useState<RadioPage>();
+  const [station, setStation] = useState<RadioMode>({ kind: 'personal' });
   const [loadingRadio, setLoadingRadio] = useState(false);
   const loading = useRef(false);
   const [queue, setQueue] = useState<QueueState>({ tracks: [], selectedId: null, repeatMode: 'off' });
@@ -318,7 +326,8 @@ export function usePlayback(
     !external && audio.phase === 'playing' && (current || remote) ? audio.attempt : undefined,
     revision,
     (result) => {
-      if (control.current || result.attempt !== audio.attempt || audio.phase !== 'playing') return;
+      if (control.current || loading.current || result.attempt !== audio.attempt || audio.phase !== 'playing')
+        return;
       const before = revision.current;
       setAudio((old) =>
         old.attempt === result.attempt &&
@@ -471,9 +480,9 @@ export function usePlayback(
     }
   }
 
-  async function loadRadio(action: 'start' | 'listen' | 'more') {
-    if (loading.current || control.current || external || (waveRun && action !== 'more')) return;
-    if (action === 'listen' && radio) {
+  async function loadRadio(action: 'start' | 'listen' | 'more', mode?: RadioMode) {
+    if (loading.current || control.current || external || (waveRun && action !== 'more' && !mode)) return;
+    if (action === 'listen' && radio && !mode) {
       await playWave(radio.generation);
       return;
     }
@@ -496,7 +505,9 @@ export function usePlayback(
         );
         if (!batch.tracks.length) notify('Новых рекомендаций пока нет');
       } else {
-        const data = await invoke<RadioPage>('yandex_wave_start');
+        const data = await invoke<RadioPage>('yandex_wave_start', { mode: mode ?? null });
+        setWaveRun(undefined);
+        setStation(mode ?? { kind: 'personal' });
         setRadio(data);
         if (action === 'listen') await playWave(data.generation);
       }
@@ -509,6 +520,7 @@ export function usePlayback(
   }
   function resetAccount() {
     setRadio(undefined);
+    setStation({ kind: 'personal' });
     setWaveRun(undefined);
     if (remote) {
       setRemote(undefined);
@@ -541,6 +553,7 @@ export function usePlayback(
     selected,
     transport,
     radio,
+    station,
     loadRadio,
     waveRun,
     resetAccount,

@@ -348,3 +348,27 @@ test('direct switches cancel a pending download before committing a new queue', 
   ).toBe(1);
   expect(errors).toEqual([]);
 });
+
+test('station options create sessions and track actions pass the actual catalog id', async ({ page }) => {
+  const errors = await launch(page);
+  const click = (label: string) => button(page, label).click();
+  const mode = () => page.evaluate(() => (window as any).station);
+  await click('Управление волной');
+  await page.getByRole('combobox', { name: 'Музыка' }).selectOption('favorite');
+  await page.getByRole('combobox', { name: 'Настроение' }).selectOption('calm');
+  await shot(page, 'radio');
+  await click('Запустить волну');
+  await expect.poll(mode).toEqual({ kind: 'personal', mood: 'calm', diversity: 'favorite' });
+  await expect(page.locator('.kicker')).toHaveText('По любимым трекам');
+  for (const [kind, label] of [
+    ['track', 'Волна по треку'],
+    ['artist', 'Волна по исполнителю'],
+  ]) {
+    await click('Библиотека');
+    await click('Действия · На исходе');
+    await click(label);
+    await expect.poll(mode).toEqual({ kind, trackId: '1' });
+    await expect(button(page, 'Следующий трек волны')).toBeEnabled();
+  }
+  expect(errors).toEqual([]);
+});

@@ -124,7 +124,13 @@ export function Wave() {
         <div className="hero-text">
           <div className="kicker">
             <Bars />
-            Персональное радио
+            {player.station.kind === 'track'
+              ? 'По треку'
+              : player.station.kind === 'artist'
+                ? 'По исполнителю'
+                : player.station.kind === 'personal' && player.station.diversity === 'favorite'
+                  ? 'По любимым трекам'
+                  : 'Персональное радио'}
           </div>
           <h1>
             Моя <em>волна</em>
