@@ -630,3 +630,55 @@ button.danger {
 .station-options select {
   padding: 10px 6px;
 }
+.vibe {
+  margin-top: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  padding: 18px 22px;
+  margin-bottom: 12px;
+  gap: 12px;
+}
+.vibe p {
+  margin: 0;
+  font-size: 14px;
+}
+.vibe-line,
+.vibe-picked,
+.panel form.vibe-line,
+.vibe-line label {
+  flex-direction: row;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.vibe-line input:not([type='checkbox']) {
+  flex: 1 1 190px;
+}
+.vibe-line label,
+.vibe-line select {
+  width: auto;
+}
+.vibe-picked {
+  gap: 6px;
+  justify-content: flex-start;
+}
+.vibe-picked button {
+  min-width: 0;
+  max-width: 180px;
+  padding: 8px 12px;
+}
+.vibe-picked span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vibe-picked svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.track-main[aria-pressed='true'] .number {
+  color: var(--accent);
+}

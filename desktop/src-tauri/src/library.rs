@@ -162,6 +162,18 @@ mod tests {
     fn db()->Store{Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap()}
     fn track(id:&str)->NewTrack{NewTrack{source_kind:"yandex".into(),source_id:id.into(),title:"test".into(),artists:"artist".into()}}
     #[test]
+    fn saving_mix_rolls_back_both_playlist_and_tracks_on_error(){
+        let db=db();
+        assert!(db.save_mix("Mix",vec![track("1"),track("bad")]).is_err());
+        assert!(db.library_list(None).unwrap().is_empty());
+        let count:i64=db.0.query_row("SELECT COUNT(*) FROM library_playlist",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+        let id=db.save_mix("Mix",vec![track("3"),track("2")]).unwrap();
+        let tracks=db.library_list(Some(id)).unwrap();
+        assert_eq!(tracks[0].source_id,"3");
+        assert_eq!(tracks[1].source_id,"2");
+    }
+    #[test]
     fn deduplicates_by_source_and_preserves_favorite(){
         let db=db();
         let id=db.library_add(&track("42")).unwrap();
@@ -191,4 +203,24 @@ mod tests {
         assert!(db.get("42").unwrap().is_some());
         assert!(db.library_list(None).unwrap().is_empty());
     }
+}
+
+impl Store {
+    fn save_mix(&self,title:&str,tracks:Vec<NewTrack>)->Result<i64,String>{
+        if tracks.is_empty() || tracks.len()>50{return Err("Недопустимый размер плейлиста".into())}
+        let tx=self.0.unchecked_transaction().map_err(err)?;
+        let playlist=self.playlist_create(title)?;
+        let mut ids=std::collections::HashSet::new();
+        for t in tracks {
+            if t.source_kind!="yandex" || !ids.insert(t.source_id.clone()) {return Err("Некорректная подборка".into())}
+            let id=self.library_add(&t.normalize()?)?;
+            self.playlist_add(playlist,id)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(playlist)
+    }
+}
+#[tauri::command]
+pub async fn library_save_mix(title:String,tracks:Vec<NewTrack>,db:State<'_,Db>)->Result<i64,String>{
+    db.lock().map_err(|_|"База данных недоступна")?.save_mix(&title,tracks)
 }

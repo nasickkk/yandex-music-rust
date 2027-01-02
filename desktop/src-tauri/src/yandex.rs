@@ -1,3 +1,4 @@
+pub mod vibe;
 pub mod covers;
 pub mod stations;
 use covers::safe_cover;

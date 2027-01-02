@@ -211,8 +211,9 @@ export function PlaylistPage() {
   );
 }
 export function Favorites() {
-  const { tracks, go } = useApp();
-  const [online, setOnline] = useState(false);
+  const { tracks, go, profile } = useApp();
+  const [tab, setOnline] = useState<boolean>();
+  const online = tab ?? !!profile;
   const favs = useMemo(() => tracks.filter((t) => t.favorite), [tracks]);
   return (
     <>
@@ -220,11 +221,11 @@ export function Favorites() {
         <h1>Избранное</h1>
       </div>
       <div className="tabs">
-        <button className={!online ? 'selected' : ''} onClick={() => setOnline(false)}>
-          Из библиотеки
-        </button>
         <button className={online ? 'selected' : ''} onClick={() => setOnline(true)}>
           Яндекс Музыка
+        </button>
+        <button className={!online ? 'selected' : ''} onClick={() => setOnline(false)}>
+          Из библиотеки
         </button>
       </div>
       {online ? (

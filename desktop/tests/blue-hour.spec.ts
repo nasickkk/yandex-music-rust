@@ -131,6 +131,7 @@ test('local playlists, likes, queue and track versions', async ({ page }) => {
   await click('Библиотека');
   await click('Добавить в избранное библиотеки · Тихая вода');
   await click('Избранное');
+  await click('Из библиотеки');
   await expect(page.locator('.track-row')).toHaveCount(4);
   await click('Действия · Тихая вода');
   await click('В плейлист');
@@ -204,7 +205,6 @@ test('remote likes, request retry and reduced motion', async ({ page }) => {
   const click = (label: string) => button(page, label).click();
   await click('Слушать');
   await expect(button(page, 'Убрать из избранного Яндекса · После дождя')).toBeVisible();
-  await click('Избранное');
   await page.evaluate(() => {
     const ipc = (window as any).__TAURI_INTERNALS__;
     const original = ipc.invoke;
@@ -217,7 +217,7 @@ test('remote likes, request retry and reduced motion', async ({ page }) => {
       return original(cmd, args);
     };
   });
-  await click('Яндекс Музыка');
+  await click('Избранное');
   await expect(page.getByRole('alert')).toHaveText('Сеть недоступна');
   await click('Повторить');
   await expect(page.locator('.track-row')).toHaveCount(3);
@@ -370,5 +370,61 @@ test('station options create sessions and track actions pass the actual catalog 
     await expect.poll(mode).toEqual({ kind, trackId: '1' });
     await expect(button(page, 'Следующий трек волны')).toBeEnabled();
   }
+  expect(errors).toEqual([]);
+});
+
+test('vibe requires five likes across pages and saves the ranked catalog selection', async ({ page }) => {
+  const errors = await launch(page);
+  await page.evaluate(() => {
+    const w = window as any,
+      ipc = w.__TAURI_INTERNALS__,
+      original = ipc.invoke;
+    ipc.invoke = async (cmd: string, p: any) => {
+      if (cmd === 'yandex_liked_page') {
+        const tracks = await original('yandex_playlist_tracks');
+        return { page: p.page, total: 51, tracks: p.page ? tracks.slice(4, 5) : tracks.slice(0, 4) };
+      }
+      if (cmd === 'yandex_vibe') {
+        w.mix = p;
+        return (await original('yandex_playlist_tracks')).slice(5);
+      }
+      if (cmd === 'library_save_mix') {
+        w.savedMix = p;
+        const id = await original('library_create_playlist', { title: p.title });
+        for (const t of p.tracks)
+          await original('library_playlist_add', { playlist: id, track: Number(t.sourceId) });
+        return id;
+      }
+      return original(cmd, p);
+    };
+  });
+  const click = (label: string) => button(page, label).click();
+  await click('Избранное');
+  await click('Плейлист по вайбу');
+  for (const name of ['После дождя', 'Тихая вода', 'Blossom', 'Phase Shift'])
+    await click('Выбрать · ' + name);
+  await expect(button(page, 'Собрать плейлист')).toBeDisabled();
+  await shot(page, 'vibe');
+  await click('Следующая страница');
+  await click('Выбрать · Полынь');
+  await page.getByLabel('Количество треков').selectOption('10');
+  await click('Собрать плейлист');
+  await expect(page.locator('.track-row')).toHaveCount(4);
+  expect(await page.evaluate(() => (window as any).mix)).toEqual({
+    count: 10,
+    excludeLiked: true,
+    ids: ['6', '2', '3', '5', '7'],
+  });
+  await page.getByLabel('Название подборки').fill('Ночное море');
+  expect((await page.getByLabel('Название подборки').boundingBox())!.height).toBeLessThan(60);
+  await shot(page, 'selection');
+  await click('Сохранить в библиотеку');
+  await expect(page.locator('main h1')).toHaveText('Ночное море');
+  expect(await page.evaluate(() => (window as any).savedMix.tracks.map((t: any) => t.sourceId))).toEqual([
+    '1',
+    '4',
+    '8',
+    '9',
+  ]);
   expect(errors).toEqual([]);
 });

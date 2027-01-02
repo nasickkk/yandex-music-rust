@@ -1,3 +1,4 @@
+import { VibeGenerator } from './VibeGenerator';
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, ChevronLeft, ChevronRight, LogOut, UserRound } from 'lucide-react';
@@ -233,6 +234,7 @@ function useCatalogRequest<T>(load: () => Promise<T>, dependencies: unknown[]) {
 }
 export function RemoteFavorites() {
   const { profile, likesRevision, setRemoteLikes } = useApp();
+  const [mix, setMix] = useState(false);
   const [page, setPage] = useState(0);
   const { data, status } = useCatalogRequest(
     () => (profile ? invoke<Liked>('yandex_liked_page', { page }) : Promise.resolve(undefined)),
@@ -247,18 +249,30 @@ export function RemoteFavorites() {
     setRemoteLikes((old) => ({ ...old, ...Object.fromEntries(data.tracks.map((t) => [t.id, true])) }));
   }, [data]);
   if (!profile) return <SignIn />;
+  const pager = data ? (
+    <Pager
+      page={data.page}
+      total={Math.ceil(data.total / 50)}
+      change={(n) => {
+        setPage(n);
+        document.querySelector('main')?.scrollTo(0, 0);
+      }}
+    />
+  ) : (
+    status
+  );
+  if (mix)
+    return (
+      <VibeGenerator tracks={data?.tracks} close={() => setMix(false)}>
+        {pager}
+      </VibeGenerator>
+    );
   if (!data) return status;
   return data.total ? (
     <>
+      {data.total >= 5 && <button onClick={() => setMix(true)}>Плейлист по вайбу</button>}
       <TrackList items={data.tracks} />
-      <Pager
-        page={data.page}
-        total={Math.ceil(data.total / 50)}
-        change={(n) => {
-          setPage(n);
-          document.querySelector('main')?.scrollTo(0, 0);
-        }}
-      />
+      {pager}
     </>
   ) : (
     <Empty title="В избранном пока нет треков" />
