@@ -293,3 +293,58 @@ test('covers use bounded IPC, resolve missing metadata and reuse active artwork'
   expect((await requests()).filter((r) => r.trackId === '2')).toHaveLength(1);
   expect(errors).toEqual([]);
 });
+
+test('events advance exactly once and stale attempts cannot advance the new song', async ({ page }) => {
+  const errors = await launch(page);
+  await button(page, 'Слушать').click();
+  await expect(page.locator('footer')).toContainText('После дождя');
+  await page.waitForFunction(() => !!(window as any).handlers['audio-progress']);
+  const emit = (phase: string) =>
+    page.evaluate((phase) => {
+      const w = window as any;
+      for (let i = 0; i < 2; ++i)
+        w.handlers['audio-progress']({
+          payload: { attempt: 1, phase, position: 172, volume: 0.5, duration: 172 },
+        });
+      return w.calls.filter((c: string) => c === 'audio_command').length;
+    }, phase);
+  const count = await emit('playing');
+  await page.waitForTimeout(770);
+  expect(await emit('ended')).toBe(count);
+  await expect(page.locator('footer')).toContainText('Тихая вода');
+  await emit('ended');
+  expect(
+    await page.evaluate(() => (window as any).calls.filter((c: string) => c === 'yandex_wave_next').length)
+  ).toBe(2);
+  expect(errors).toEqual([]);
+});
+
+test('direct switches cancel a pending download before committing a new queue', async ({ page }) => {
+  const errors = await launch(page);
+  await button(page, 'Библиотека').click();
+  await page.evaluate(() => {
+    const w = window as any,
+      ipc = w.__TAURI_INTERNALS__,
+      original = ipc.invoke;
+    ipc.invoke = (cmd: string, p: any) => {
+      if (cmd === 'yandex_play_track')
+        return new Promise((_, reject) => {
+          w.reject = reject;
+        });
+      if (cmd === 'cancel_pending_play') {
+        w.reject('Запрос заменён');
+        return Promise.resolve();
+      }
+      return original(cmd, p);
+    };
+  });
+  await button(page, 'Слушать · На исходе').click();
+  await page.waitForFunction(() => !!(window as any).reject);
+  await button(page, 'Слушать · Тихая вода').click();
+  await expect(page.locator('footer')).toContainText('Тихая вода');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as any).calls.filter((c: string) => c === 'queue_replace').length)
+  ).toBe(1);
+  expect(errors).toEqual([]);
+});

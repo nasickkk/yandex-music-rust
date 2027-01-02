@@ -63,7 +63,7 @@ function Tile({ track: t }: { track: Track }) {
       <button
         className="tile-main"
         aria-label={'Слушать отдельно · ' + t.title}
-        disabled={player.busy}
+        disabled={!player.canSwitch}
         onClick={() => (isSaved(t) ? void player.playQueue(t, tracks) : void player.playRemote(t))}
       >
         <ArtForTrack track={t} />

@@ -135,7 +135,7 @@ export function Player() {
     </div>
   );
   const stop = (
-    <Icon label="Остановить" disabled={busy || audio.phase === 'idle'} onClick={() => p.transport('stop')}>
+    <Icon label="Остановить" disabled={!p.canSwitch || (!p.switching && audio.phase === 'idle')} onClick={() => p.transport('stop')}>
       <Square size={15} className="solid" />
     </Icon>
   );

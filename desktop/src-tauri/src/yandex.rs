@@ -12,7 +12,9 @@ use ya_music::{AccessToken, Client, SearchScope, Track, Account};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
-pub struct YandexState(Mutex<RadioState>);
+// Exclusive radio cursor, independent catalogue reads. Account writers always
+// acquire the account gate first and wait for readers before replacing credentials.
+pub struct YandexState(Mutex<RadioState>,tokio::sync::RwLock<()>);
 
 #[derive(Default)]
 struct RadioState {
@@ -161,6 +163,7 @@ async fn stored() -> Result<Option<Zeroizing<String>>, String> {
 #[tauri::command]
 pub async fn yandex_login(token: String, state: State<'_, YandexState>, audio: State<'_, AudioState>) -> Result<Profile, String> {
     let token = Zeroizing::new(token);
+    let _account=state.1.write().await;
     let mut guard = state.0.lock().await;
     let c = client(token.trim())?;
     let result = profile(&c).await?;
@@ -174,13 +177,14 @@ pub async fn yandex_login(token: String, state: State<'_, YandexState>, audio: S
 
 #[tauri::command]
 pub async fn yandex_profile(state: State<'_, YandexState>) -> Result<Option<Profile>, String> {
-    let _guard = state.0.lock().await;
+    let _guard = state.1.read().await;
     let Some(token) = stored().await? else { return Ok(None); };
     profile(&client(&token)?).await.map(Some)
 }
 
 #[tauri::command]
 pub async fn yandex_logout(state: State<'_, YandexState>, audio: State<'_, AudioState>) -> Result<(), String> {
+    let _account=state.1.write().await;
     let mut guard = state.0.lock().await;
     stop_remote(audio.inner()).await?;
     tauri::async_runtime::spawn_blocking(delete_token)
@@ -195,7 +199,7 @@ pub async fn yandex_search(query: String, page: u32, state: State<'_, YandexStat
     if q.is_empty() || q.chars().count() > 200 || page > ya_music::LAST_SEARCH_PAGE {
         return Err("Некорректный поисковый запрос или номер страницы".into());
     }
-    let _guard = state.0.lock().await;
+    let _guard = state.1.read().await;
     let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
     let c = client(&token)?;
     let result = tokio::time::timeout(std::time::Duration::from_secs(20),
@@ -227,7 +231,7 @@ fn radio_page(cursor: &mut RadioCursor, generation: u64, batch: ya_music::WaveBa
 }
 
 #[tauri::command]
-pub async fn yandex_wave_start(state: State<'_, YandexState>, audio: State<'_, AudioState>) -> Result<RadioPage, String> {
+pub async fn yandex_wave_start(state: State<'_, YandexState>) -> Result<RadioPage, String> {
     let mut guard = state.0.lock().await;
     let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
     let c = client(&token)?;
@@ -237,12 +241,20 @@ pub async fn yandex_wave_start(state: State<'_, YandexState>, audio: State<'_, A
         .await.map_err(|_| "Истекло время запуска Моей волны".to_string())?
         .map_err(api_error)?;
     let generation = guard.generation.checked_add(1).ok_or("Перезапустите приложение")?;
-    stop_remote(audio.inner()).await?;
+    if guard.cursor.as_ref().is_some_and(|c| c.external.is_some()) {return Err("Сначала завершите внешний источник".into())}
     let mut cursor = RadioCursor { client: c, wave: Wave::new(session.id.clone()), session_id: session.id, seen: Default::default(), pending: Default::default(), playing: None, external: None, wave_started_attempted: false, feedback_warning: false };
     let page = radio_page(&mut cursor, generation, session.batch);
     guard.generation = generation;
     guard.cursor = Some(cursor);
     Ok(page)
+}
+
+#[tauri::command]
+pub async fn yandex_wave_pending(generation: u64, state: State<'_, YandexState>) -> Result<Vec<CatalogTrack>,String>{
+    let guard=state.0.lock().await;
+    if generation != guard.generation { return Err("Радиосессия изменилась".into()); }
+    let cursor = guard.cursor.as_ref().ok_or("Запустите Мою волну заново")?;
+    Ok(cursor.pending.iter().cloned().collect())
 }
 
 #[tauri::command]
@@ -292,7 +304,7 @@ pub async fn yandex_playback_check(track_id: String, state: State<'_, YandexStat
         !track_id.bytes().all(|b| b.is_ascii_digit() || b == b':') {
         return Err("Некорректный ID трека".into());
     }
-    let _guard = state.0.lock().await;
+    let _guard = state.1.read().await;
     let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
     let c = client(&token)?;
     let p = tokio::time::timeout(std::time::Duration::from_secs(20),
@@ -316,13 +328,20 @@ pub async fn yandex_play_track(track_id: String, state: State<'_, YandexState>, 
         !track_id.bytes().all(|b| b.is_ascii_digit() || b == b':') {
         return Err("Некорректный ID трека".into());
     }
-    // Serialize account changes and playback authorization. Never accept a URL from IPC.
-    let _guard = state.0.lock().await;
-    let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
-    let c = client(&token)?;
-    let (_, revision) = audio_snapshot(audio.inner()).await?;
-    let bytes = load_remote(&c, &track_id).await?;
-    play_source(audio.inner(), revision, Prepared::Memory(bytes)).await
+    let shared=std::sync::Arc::clone(audio.inner());
+    let (revision,cancelled)=tauri::async_runtime::spawn_blocking(move||{
+        shared.lock().map_err(|_|"Ошибка аудиодвижка")?.network_intent()
+    }).await.map_err(|_|"Ошибка аудиодвижка")??;
+    let _account=state.1.read().await;
+    let bytes=tokio::select!{
+        biased;
+        _=cancelled=>return Err("Запрос заменён".into()),
+        result=async{
+            let token=stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
+            load_remote(&client(&token)?,&track_id).await
+        }=>result?
+    };
+    play_source(audio.inner(),revision,Prepared::Memory(bytes)).await
 }
 
 async fn load_remote(c: &Client, track_id: &str) -> Result<Vec<u8>, String> {
@@ -535,6 +554,7 @@ pub async fn yandex_wave_next(
         Source::Yandex { .. } => true,
         Source::YouTube { .. } => youtube_url.is_some(),
     }).ok_or("Очередь радиосессии занята")?;
+    cursor.wave.unbind(&next.id);
     let track = cursor.pending.pop_front().ok_or("Очередь радиосессии повреждена")?;
     if let Source::YouTube { video_id } = &plan.source {
         let ticket = Ticket { generation, attempt: plan.attempt };
@@ -668,7 +688,7 @@ async fn library_request<T>(request: impl std::future::Future<Output=Result<T,ya
 }
 #[tauri::command]
 pub async fn yandex_liked_ids(state: State<'_, YandexState>) -> Result<Vec<String>, String> {
-    let _guard = state.0.lock().await;
+    let _guard = state.1.read().await;
     let token = stored().await?.ok_or("Сначала подключите Яндекс Музыку")?;
     let client = client(&token)?;
     library_request(client.liked_track_ids()).await
@@ -676,7 +696,7 @@ pub async fn yandex_liked_ids(state: State<'_, YandexState>) -> Result<Vec<Strin
 
 #[tauri::command]
 pub async fn yandex_liked_page(page: usize,state:State<'_,YandexState>)->Result<LikedPage,String>{
-    let _guard=state.0.lock().await;
+    let _guard=state.1.read().await;
     let c=library_client().await?;
     let ids=library_request(c.liked_track_ids()).await?;
     let start=page.checked_mul(50).ok_or("Некорректная страница")?.min(ids.len());
@@ -689,14 +709,14 @@ pub async fn yandex_set_like(track_id:String,liked:bool,state:State<'_,YandexSta
     if track_id.is_empty() || track_id.len()>128 || !track_id.bytes().all(|b|b.is_ascii_digit()||b==b':'){
         return Err("Некорректный ID трека".into());
     }
-    let _guard=state.0.lock().await;
+    let _guard=state.1.read().await;
     let c=library_client().await?;
     if liked {library_request(c.like_track(&track_id)).await}
     else {library_request(c.unlike_track(&track_id)).await}
 }
 #[tauri::command]
 pub async fn yandex_own_playlists(state:State<'_,YandexState>)->Result<Vec<RemotePlaylist>,String>{
-    let _guard=state.0.lock().await;
+    let _guard=state.1.read().await;
     let c=library_client().await?;
     Ok(library_request(c.own_playlists()).await?.into_iter().map(|p|RemotePlaylist{
         cover_url:p.cover_uri.as_deref().and_then(safe_cover),owner:p.id.owner_uid.to_string(),kind:p.id.kind.to_string(),title:p.title,count:p.track_count
@@ -706,7 +726,7 @@ pub async fn yandex_own_playlists(state:State<'_,YandexState>)->Result<Vec<Remot
 pub async fn yandex_playlist_tracks(owner:String,kind:String,state:State<'_,YandexState>)->Result<Vec<CatalogTrack>,String>{
     let id=ya_music::PlaylistId{owner_uid:owner.parse().map_err(|_|"Некорректный владелец")?,
         kind:kind.parse().map_err(|_|"Некорректный плейлист")?};
-    let _guard=state.0.lock().await;
+    let _guard=state.1.read().await;
     let c=library_client().await?;
     Ok(library_request(c.tracklist(id.into())).await?.tracks.into_iter().map(Into::into).collect())
 }

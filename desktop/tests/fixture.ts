@@ -74,8 +74,11 @@ export async function launch(page: Page, empty = false) {
       const profile = { displayName: 'Ника', hasPlus: true, serviceAvailable: true };
       w.calls = [];
       w.bass = 0.23;
+      w.handlers = {};
+      const callbacks: Function[] = [];
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
       w.__TAURI_INTERNALS__ = {
-        transformCallback: () => 123,
+        transformCallback: (cb: Function) => callbacks.push(cb) - 1,
         invoke: async (cmd: string, p: any = {}) => {
           w.calls.push(cmd);
           const remote = async () => {
@@ -220,7 +223,10 @@ export async function launch(page: Page, empty = false) {
               entries = [];
               return;
             case 'plugin:event|listen':
+              w.handlers[p.event] = callbacks[p.handler];
               return 1;
+            case 'plugin:event|unlisten':
+              return;
             case 'media_publish':
             case 'compact_window':
             case 'appearance_save':

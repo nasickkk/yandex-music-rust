@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { useProgress } from './useProgress';
 import { useVolume } from './useVolume';
 import { useCurrentCover } from './TrackCover';
 import type { ExternalView, ExternalReply } from './YoutubeFrame';
@@ -18,7 +19,7 @@ export type WaveNext = {
   notice: string | null;
   external: ExternalView | null;
 };
-type AudioStatus = {
+export type AudioStatus = {
   attempt: number;
   phase: 'idle' | 'playing' | 'paused' | 'ended';
   position: number;
@@ -104,7 +105,7 @@ export function usePlayback(
       .catch((e) => setError(message(e)));
   }, []);
   const control = useRef(false);
-  const polling = useRef(false);
+
   const revision = useRef(0);
   const handledEnd = useRef(0);
   const feedbackObserved = useRef('');
@@ -138,25 +139,55 @@ export function usePlayback(
     }
   }
 
-  async function playRemote(track: RemoteTrack) {
-    if (control.current || external) return;
-    control.current = true;
-    revision.current++;
+  // Keep at most one replacement. Drain the cancellation IPC before the
+  // next load so a late cancellation cannot invalidate the new source.
+  type Switch = () => Promise<void>;
+  const switchingNow = useRef(false);
+  const [switching, setSwitching] = useState(false);
+  const replacement = useRef<Switch | undefined>(undefined);
+  const cancel = useRef<Promise<void> | undefined>(undefined);
+  async function switchTo(work: Switch) {
+    if (external || loading.current) return;
+    if (switchingNow.current) {
+      replacement.current = work;
+      cancel.current ??= invoke<void>('cancel_pending_play').catch(() => {});
+      return;
+    }
+    if (control.current) return;
+    control.current = switchingNow.current = true;
     setAudioBusy(true);
-    setError('');
+    setSwitching(true);
     try {
+      let next: Switch | undefined = work;
+      while (next) {
+        replacement.current = undefined;
+        revision.current++;
+        setError('');
+        try {
+          await next();
+        } catch (e) {
+          if (!replacement.current) setError(message(e));
+        }
+        if (cancel.current) await cancel.current;
+        cancel.current = undefined;
+        next = replacement.current;
+      }
+    } finally {
+      control.current = switchingNow.current = false;
+      setSwitching(false);
+      setAudioBusy(false);
+    }
+  }
+
+  function playRemote(track: RemoteTrack) {
+    return switchTo(async () => {
       const result = await invoke<AudioStatus>('yandex_play_track', { trackId: track.id });
       setAudio(result);
       setQueueAttempt(undefined);
       setCurrent(undefined);
       setRemote(track);
       setWaveRun(undefined);
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      control.current = false;
-      setAudioBusy(false);
-    }
+    });
   }
 
   function acceptWave(result: WaveNext) {
@@ -194,21 +225,37 @@ export function usePlayback(
     } catch (e) {
       setError(message(e));
       setWaveRun(undefined);
+      // A failed skip can have stopped the device and consumed a recommendation.
+      await Promise.allSettled([
+        invoke<AudioStatus>('audio_command', { action: { type: 'status' } }).then(setAudio),
+        invoke<RemoteTrack[]>('yandex_wave_pending', { generation }).then((page) =>
+          setRadio((old) => (old?.generation === generation ? { ...old, tracks: page } : old))
+        ),
+      ]);
     } finally {
       control.current = false;
       setAudioBusy(false);
     }
   }
 
-  async function playQueue(track: LibraryTrack, list?: LibraryTrack[]) {
-    if (control.current || external) return;
-    control.current = true;
-    revision.current++;
-    queueRevision.current++;
-    setAudioBusy(true);
-    setError('');
-    setQueueAttempt(undefined);
-    try {
+  function playQueue(track: LibraryTrack, list?: LibraryTrack[]) {
+    return switchTo(async () => {
+      const result =
+        track.sourceKind === 'local'
+          ? await invoke<AudioStatus>('audio_command', { action: { type: 'play', path: track.sourceId } })
+          : await invoke<AudioStatus>('yandex_play_track', { trackId: track.sourceId });
+      setAudio(result);
+      setQueueAttempt(undefined);
+      setWaveRun(undefined);
+      if (track.sourceKind === 'local') {
+        setCurrent(track.sourceId);
+        setRemote(undefined);
+      } else {
+        setCurrent(undefined);
+        setRemote({ id: track.sourceId, title: track.title, artists: track.artists });
+      }
+      // A failed decode/download must leave the previous queue intact.
+      queueRevision.current++;
       if (list) {
         const q = await invoke<QueueState>('queue_replace', {
           ids: list.map((t) => t.id),
@@ -220,26 +267,9 @@ export function usePlayback(
         await invoke('queue_select', { id: track.id });
         setQueue((q) => ({ ...q, selectedId: track.id }));
       }
-      const result =
-        track.sourceKind === 'local'
-          ? await invoke<AudioStatus>('audio_command', { action: { type: 'play', path: track.sourceId } })
-          : await invoke<AudioStatus>('yandex_play_track', { trackId: track.sourceId });
-      setAudio(result);
+      queueRevision.current++;
       setQueueAttempt(result.attempt);
-      setWaveRun(undefined);
-      if (track.sourceKind === 'local') {
-        setCurrent(track.sourceId);
-        setRemote(undefined);
-      } else {
-        setCurrent(undefined);
-        setRemote({ id: track.sourceId, title: track.title, artists: track.artists });
-      }
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      control.current = false;
-      setAudioBusy(false);
-    }
+    });
   }
   function queueNext(delta: number, automatic = false): LibraryTrack | undefined {
     const index = queue.tracks.findIndex((t) => t.id === queue.selectedId);
@@ -284,78 +314,63 @@ export function usePlayback(
     }
   }
 
-  useEffect(() => {
-    if (external || audio.phase !== 'playing' || (!current && !remote)) return;
-    let cancelled = false;
-    const timer = window.setInterval(async () => {
-      if (control.current || polling.current) return;
+  useProgress(
+    !external && audio.phase === 'playing' && (current || remote) ? audio.attempt : undefined,
+    revision,
+    (result) => {
+      if (control.current || result.attempt !== audio.attempt || audio.phase !== 'playing') return;
       const before = revision.current;
-      polling.current = true;
-      try {
-        const result = await invoke<AudioStatus>('audio_command', { action: { type: 'status' } });
-        if (cancelled || before !== revision.current) return;
-        setAudio((old) =>
-          old.attempt === result.attempt &&
-          old.position === result.position &&
-          old.phase === result.phase &&
-          old.duration === result.duration &&
-          old.volume === result.volume
-            ? old
-            : result
-        );
-        if (queueAttempt !== undefined && (result.attempt !== queueAttempt || result.phase === 'idle'))
-          setQueueAttempt(undefined);
-        if (waveRun && (result.attempt !== waveRun.attempt || result.phase === 'idle')) {
-          setWaveRun(undefined);
-          return;
-        }
-        if (
-          waveRun?.source === 'yandex' &&
-          result.attempt === waveRun.attempt &&
-          result.phase === 'playing' &&
-          result.position > 0
-        ) {
-          const key = waveRun.generation + ':' + waveRun.attempt;
-          if (!feedbackPending.current && feedbackObserved.current !== key) {
-            feedbackPending.current = true;
-            void invoke<boolean>('yandex_wave_observe', {
-              generation: waveRun.generation,
-              expectedAttempt: waveRun.attempt,
-            })
-              .then((done) => {
-                if (done) feedbackObserved.current = key;
-              })
-              .catch(() => {
-                feedbackObserved.current = key;
-                if (!cancelled && before === revision.current)
-                  notify('Обратная связь Яндексу не подтверждена.');
-              })
-              .finally(() => {
-                feedbackPending.current = false;
-              });
-          }
-        }
-        if (result.phase === 'ended' && result.attempt !== handledEnd.current) {
-          handledEnd.current = result.attempt;
-          const next = current ? files[files.indexOf(current) + 1] : undefined;
-          if (waveRun && result.attempt === waveRun.attempt)
-            void playWave(waveRun.generation, waveRun.attempt);
-          else if (queueAttempt === result.attempt) {
-            const track = queueNext(1, true);
-            if (track) void playQueue(track);
-          } else if (next) void audioAction({ type: 'play', path: next });
-        }
-      } catch (e) {
-        if (!cancelled && before === revision.current) setError(message(e));
-      } finally {
-        polling.current = false;
+      setAudio((old) =>
+        old.attempt === result.attempt &&
+        old.position === result.position &&
+        old.phase === result.phase &&
+        old.duration === result.duration &&
+        old.volume === result.volume
+          ? old
+          : result
+      );
+      if (queueAttempt !== undefined && (result.attempt !== queueAttempt || result.phase === 'idle'))
+        setQueueAttempt(undefined);
+      if (waveRun && (result.attempt !== waveRun.attempt || result.phase === 'idle')) {
+        setWaveRun(undefined);
+        return;
       }
-    }, 350);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [current, remote, files, waveRun, external, queue, queueAttempt, audio.phase]);
+      if (
+        waveRun?.source === 'yandex' &&
+        result.attempt === waveRun.attempt &&
+        result.phase === 'playing' &&
+        result.position > 0
+      ) {
+        const key = waveRun.generation + ':' + waveRun.attempt;
+        if (!feedbackPending.current && feedbackObserved.current !== key) {
+          feedbackPending.current = true;
+          void invoke<boolean>('yandex_wave_observe', {
+            generation: waveRun.generation,
+            expectedAttempt: waveRun.attempt,
+          })
+            .then((done) => {
+              if (done) feedbackObserved.current = key;
+            })
+            .catch(() => {
+              feedbackObserved.current = key;
+              if (before === revision.current) notify('Обратная связь Яндексу не подтверждена.');
+            })
+            .finally(() => {
+              feedbackPending.current = false;
+            });
+        }
+      }
+      if (result.phase === 'ended' && result.attempt !== handledEnd.current) {
+        handledEnd.current = result.attempt;
+        const next = current ? files[files.indexOf(current) + 1] : undefined;
+        if (waveRun && result.attempt === waveRun.attempt) void playWave(waveRun.generation, waveRun.attempt);
+        else if (queueAttempt === result.attempt) {
+          const track = queueNext(1, true);
+          if (track) void playQueue(track);
+        } else if (next) void audioAction({ type: 'play', path: next });
+      }
+    }
+  );
 
   function step(delta: number) {
     if (queueAttempt !== undefined) {
@@ -368,6 +383,14 @@ export function usePlayback(
     if (next) void audioAction({ type: 'play', path: next });
   }
   function transport(action: string) {
+    if (action === 'stop' && switchingNow.current) {
+      void switchTo(async () => {
+        setAudio(await invoke<AudioStatus>('audio_command', { action: { type: 'stop' } }));
+        setQueueAttempt(undefined);
+        setWaveRun(undefined);
+      });
+      return;
+    }
     if (control.current || external || (loading.current && !waveRun)) return;
     if (action === 'pause') {
       if (audio.phase === 'playing') void audioAction({ type: 'pause' });
@@ -533,6 +556,8 @@ export function usePlayback(
     canPrevious,
     canNext,
     busy: audioBusy || loadingRadio,
+    switching,
+    canSwitch: !external && !loadingRadio && (!audioBusy || switching),
     playing: audio.phase === 'playing',
     canPlay: !!(remote || current || selected),
   };

@@ -104,6 +104,7 @@ export function TrackList({
         const local = isSaved(t) && t.sourceKind === 'local';
         const action = () => {
           if (
+            !player.switching &&
             current &&
             (player.playing || player.audio.phase === 'paused') &&
             (!queue || player.queueAttempt !== undefined)
@@ -125,7 +126,7 @@ export function TrackList({
               className="track-main"
               onClick={action}
               aria-label={(playing ? 'Пауза · ' : 'Слушать · ') + t.title}
-              disabled={player.busy || !!player.external}
+              disabled={!player.canSwitch}
             >
               <span className="number">{playing ? <Bars /> : String(i + 1).padStart(2, '0')}</span>
               <span className="row-art">

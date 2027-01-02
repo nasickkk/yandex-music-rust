@@ -55,6 +55,7 @@ pub const MAX_MEMORY_AUDIO_BYTES: usize = 24 * 1024 * 1024;
 type Response = Result<Snapshot, String>;
 type Request = (Command, mpsc::Sender<Response>);
 
+pub type Observer = std::sync::Arc<dyn Fn(Snapshot) + Send + Sync>;
 pub struct Engine {
     tx: mpsc::SyncSender<Request>,
 }
@@ -69,6 +70,14 @@ impl Engine {
     }
 
     pub fn spawn_with_meter(eq: EqControl, meter: MeterHub) -> Result<Self, String> {
+        Self::spawn_with_events(eq, meter, None)
+    }
+
+    pub fn spawn_with_events(
+        eq: EqControl,
+        meter: MeterHub,
+        observer: Option<Observer>,
+    ) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel::<Request>(16);
         let (ready_tx, ready_rx) = mpsc::channel();
         thread::Builder::new()
@@ -96,7 +105,26 @@ impl Engine {
                     return;
                 }
                 let mut last_tick = Instant::now();
-                while let Ok((cmd, reply)) = rx.recv() {
+                let mut last_event = Instant::now();
+                loop {
+                    // Idle/paused workers block until a real command. During playback
+                    // observe the player on this worker, never on the device callback.
+                    let observing = observer.is_some() && state.phase == Phase::Playing;
+                    let request = if observing {
+                        match rx.recv_timeout(
+                            Duration::from_millis(300).saturating_sub(last_event.elapsed()),
+                        ) {
+                            Ok(pair) => Some(pair),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(pair) => Some(pair),
+                            Err(_) => break,
+                        }
+                    };
+
                     let elapsed = last_tick.elapsed();
                     if matches!(state.phase, Phase::Playing | Phase::Paused) {
                         let previous = state.position;
@@ -115,6 +143,19 @@ impl Engine {
                             ));
                         }
                     }
+                    if observing
+                        && (state.phase == Phase::Ended
+                            || last_event.elapsed() >= Duration::from_millis(300))
+                    {
+                        if let Some(send) = &observer {
+                            send(state.clone())
+                        }
+                        last_event = Instant::now();
+                    }
+                    let Some((cmd, reply)) = request else {
+                        last_tick = Instant::now();
+                        continue;
+                    };
                     let result = (|| -> Result<(), String> {
                         match cmd {
                             Command::Play { attempt, .. } | Command::PlayMemory { attempt, .. } => {

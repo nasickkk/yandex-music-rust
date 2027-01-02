@@ -1,5 +1,5 @@
 use crate::store::Store;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Mutex};
 use tauri::State;

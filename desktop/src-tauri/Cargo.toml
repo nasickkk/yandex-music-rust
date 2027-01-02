@@ -19,7 +19,7 @@ playback-core = { path = "../../crates/playback-core" }
 native-audio = { path = "../../crates/native-audio" }
 
 ya-music = "=0.7.1"
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["sync", "time","macros"] }
 zeroize = "1"
 lofty = "=0.26.0"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
