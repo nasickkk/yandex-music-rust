@@ -3,7 +3,7 @@ use std::{sync::OnceLock,time::Duration};
 
 static HTTP: OnceLock<Result<reqwest::Client,String>> = OnceLock::new();
 fn http_client() -> Result<&'static reqwest::Client,String> {
-    HTTP.get_or_init(|| reqwest::Client::builder()
+    HTTP.get_or_init(|| reqwest::Client::builder().tls_built_in_native_certs(false)
         .https_only(true).redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(35))
         .pool_idle_timeout(Duration::from_secs(60)).pool_max_idle_per_host(2)

@@ -1,11 +1,15 @@
 //! Artwork requests use a separate, unauthenticated pool. Never share the radio
 //! mutex or the account's headers with the image CDN.
-use super::{client, library_request, stored};
+use super::{
+    client,
+    diagnostics::{mark, status},
+    stored,
+};
 use reqwest::{Client, Url};
 use std::{sync::OnceLock, time::Duration};
 use tokio::sync::Semaphore;
 
-static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+static CLIENT: OnceLock<Client> = OnceLock::new();
 static SLOTS: Semaphore = Semaphore::const_new(4);
 const LIMIT: usize = 1024 * 1024;
 
@@ -44,89 +48,218 @@ pub(super) fn safe_cover(uri: &str) -> Option<String> {
 
 async fn download(address: &str) -> Option<String> {
     let mut url = safe_cover(address)?;
-    let http = CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .https_only(true)
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(3))
-                .timeout(Duration::from_secs(6))
-                .pool_max_idle_per_host(4)
-                .build()
-                .map_err(|_| "CDN client".to_owned())
-        })
-        .as_ref()
-        .ok()?;
+    if CLIENT.get().is_none() {
+        let Ok(http) = Client::builder()
+            .https_only(true)
+            .tls_built_in_native_certs(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(9))
+            .pool_max_idle_per_host(4)
+            .build()
+        else {
+            mark("cdn.client_error");
+            return None;
+        };
+        let _ = CLIENT.set(http);
+    }
+    let http = CLIENT.get()?;
     for _ in 0..3 {
-        let mut response = http.get(&url).send().await.ok()?;
+        let mut response = http
+            .get(&url)
+            .header("Accept", "image/jpeg,image/png,image/webp")
+            .send()
+            .await
+            .map_err(|e| {
+                // Classify locally. Never send or persist the error (contains URL).
+                let reason = format!("{e:?}").to_ascii_lowercase();
+                mark(if e.is_timeout() {
+                    "cdn.timeout"
+                } else if reason.contains("certificate") || reason.contains("tls") {
+                    "cdn.tls"
+                } else if reason.contains("dns") {
+                    "cdn.dns"
+                } else if e.is_connect() {
+                    "cdn.connect"
+                } else {
+                    "cdn.transport"
+                });
+            })
+            .ok()?;
+        status("cdn.http", response.status().as_u16());
         if response.status().is_redirection() {
             let next = response
-                .url()
-                .join(response.headers().get("location")?.to_str().ok()?)
-                .ok()?;
-            if next.scheme() != "https" {
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| response.url().join(v).ok())
+                .filter(|u| u.scheme() == "https")
+                .and_then(|u| safe_cover(u.as_str()));
+            let Some(next) = next else {
+                mark("cdn.redirect_rejected");
                 return None;
-            }
-            url = safe_cover(next.as_str())?;
+            };
+            url = next;
             continue;
         }
-        if response.status() != reqwest::StatusCode::OK
-            || response.content_length().is_some_and(|n| n > LIMIT as u64)
-        {
+        if response.status() != reqwest::StatusCode::OK {
+            return None;
+        }
+        if response.content_length().is_some_and(|n| n > LIMIT as u64) {
+            mark("cdn.too_large");
             return None;
         }
         let mut bytes = Vec::new();
-        while let Some(part) = response.chunk().await.ok()? {
+        while let Some(part) = response.chunk().await.map_err(|_| mark("cdn.read")).ok()? {
             if part.len() > LIMIT - bytes.len() {
+                mark("cdn.too_large");
                 return None;
             }
             bytes.extend_from_slice(&part);
         }
-        return tauri::async_runtime::spawn_blocking(move || crate::appearance::cdn_image(&bytes))
-            .await
-            .ok()?
-            .ok();
+        mark(match image::guess_format(&bytes) {
+            Ok(image::ImageFormat::Jpeg) => "cdn.jpeg",
+            Ok(image::ImageFormat::Png) => "cdn.png",
+            Ok(image::ImageFormat::WebP) => "cdn.webp",
+            _ => "cdn.unknown",
+        });
+        return match tauri::async_runtime::spawn_blocking(move || {
+            crate::appearance::cdn_image(&bytes)
+        })
+        .await
+        {
+            Ok(Ok(data)) => {
+                mark("native.jpeg_ready");
+                Some(data)
+            }
+            Ok(Err(_)) => {
+                mark("native.decode_error");
+                None
+            }
+            Err(_) => {
+                mark("native.worker_error");
+                None
+            }
+        };
     }
+    mark("cdn.redirect_limit");
     None
 }
 
+async fn metadata<T>(
+    request: impl std::future::Future<Output = Result<T, ya_music::Error>>,
+) -> Option<T> {
+    match tokio::time::timeout(Duration::from_secs(12), request).await {
+        Ok(Ok(v)) => Some(v),
+        Ok(Err(ya_music::Error::Status(s))) => {
+            status("api.http", s.as_u16());
+            None
+        }
+        Ok(Err(ya_music::Error::InvalidCredentials | ya_music::Error::SessionExpired)) => {
+            mark("api.auth");
+            None
+        }
+        Ok(Err(ya_music::Error::Network(_))) => {
+            mark("api.network");
+            None
+        }
+        Ok(Err(_)) => {
+            mark("api.error");
+            None
+        }
+        Err(_) => {
+            mark("api.timeout");
+            None
+        }
+    }
+}
 #[tauri::command]
 pub async fn yandex_cover(
     track_id: Option<String>,
+    album_id: Option<String>,
     hint: Option<String>,
 ) -> Result<Option<String>, String> {
+    mark("ipc.request");
     let _slot = SLOTS
         .acquire()
         .await
         .map_err(|_| "Сервис обложек остановлен")?;
     let hint = hint.as_deref().and_then(safe_cover);
     if let Some(ref url) = hint {
+        mark("ipc.hint");
         if let Some(data) = download(url).await {
             return Ok(Some(data));
         }
     }
-    let Some(id) = track_id else { return Ok(None) };
-    if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_digit() || b == b':') {
-        return Err("Некорректный ID трека".into());
-    }
-    let Some(token) = stored().await? else {
+    let Some(id) = track_id else {
+        mark("ipc.no_track");
         return Ok(None);
     };
-    let c = client(&token)?;
-    let track = library_request(c.track(&id)).await?;
-    if let Some(uri) = track.cover_uri.as_deref().and_then(safe_cover) {
-        if Some(&uri) != hint.as_ref() {
-            if let Some(data) = download(&uri).await {
+    let key = super::stations::track_key(&id).map_err(|e| {
+        mark("ipc.bad_id");
+        e
+    })?;
+    let known = album_id
+        .as_deref()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|id| *id != 0);
+    let Some(token) = stored().await.map_err(|e| {
+        mark("api.vault_error");
+        e
+    })?
+    else {
+        mark("api.no_account");
+        return Ok(None);
+    };
+    let c = client(&token).map_err(|e| {
+        mark("api.client_error");
+        e
+    })?;
+    // The radio DTO already contains the first album id. A second track
+    // request failing must not discard this independent recovery path.
+    mark("api.track");
+    let track = metadata(c.track(key)).await;
+    let uri = track
+        .as_ref()
+        .and_then(|t| t.cover_uri.as_deref())
+        .and_then(safe_cover);
+    if let Some(ref url) = uri {
+        mark("api.track_uri");
+        if hint.as_ref() != Some(url) {
+            if let Some(data) = download(url).await {
                 return Ok(Some(data));
             }
         }
     }
-    if let Some(album) = track.album_id {
-        let albums = library_request(c.albums(&[album])).await?;
-        if let Some(uri) = albums.first().and_then(|a| a.cover_uri.as_deref()) {
-            return Ok(download(uri).await);
+    let mut ids = Vec::new();
+    for album in [
+        known,
+        track.and_then(|t| t.album_id),
+        id.split_once(':').and_then(|(_, s)| s.parse().ok()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !ids.contains(&album) {
+            ids.push(album)
         }
     }
+    if ids.is_empty() {
+        mark("api.no_album");
+        return Ok(None);
+    }
+    mark("api.album");
+    if let Some(albums) = metadata(c.albums(&ids)).await {
+        for album in albums {
+            if let Some(url) = album.cover_uri.as_deref().and_then(safe_cover) {
+                mark("api.album_uri");
+                if let Some(data) = download(&url).await {
+                    return Ok(Some(data));
+                }
+            }
+        }
+    }
+    mark("native.no_image");
     Ok(None)
 }
 #[cfg(test)]

@@ -430,3 +430,31 @@ test('vibe requires five likes across pages and saves the ranked catalog selecti
   ]);
   expect(errors).toEqual([]);
 });
+
+test('covers recover in place from missing or corrupt IPC data and report only stage flags', async ({
+  page,
+}) => {
+  const errors = await launch(page);
+  await page.evaluate(() => {
+    const w = window as any,
+      ipc = w.__TAURI_INTERNALS__,
+      original = ipc.invoke;
+    w.first = {};
+    ipc.invoke = async (cmd: string, p: any) => {
+      if (cmd === 'yandex_cover' && !w.first[p.trackId]) {
+        w.first[p.trackId] = p;
+        if (p.trackId === '6') return null;
+        if (p.trackId === '2') return 'data:image/jpeg;base64,AAAA';
+      }
+      return original(cmd, p);
+    };
+  });
+  await button(page, 'Слушать').click();
+  await expect(page.locator('footer .cover img')).toBeVisible();
+  await expect(page.locator('.tiles img').first()).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).coverStages))
+    .toEqual(expect.arrayContaining(['empty', 'decode_error', 'retry', 'player', 'tile']));
+  expect(await page.evaluate(() => (window as any).first['2'].albumId)).toBe('101');
+  expect(errors).toEqual([]);
+});

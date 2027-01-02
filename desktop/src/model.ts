@@ -39,6 +39,7 @@ export type RemoteTrack = {
   id: string;
   title: string;
   artists: string;
+  albumId?: string | null;
   albumTitle?: string | null;
   durationMs?: number | null;
   coverUrl?: string | null;

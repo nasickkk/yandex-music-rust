@@ -46,6 +46,7 @@ fn main() {
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            yandex::diagnostics::init(&dir);
             let db = Store::open(&dir.join("library.sqlite3")).map_err(std::io::Error::other)?;
             let mut controller = audio::Controller::default();
             let handle = app.handle().clone();
@@ -124,6 +125,7 @@ fn main() {
             appearance::appearance_clear,
             appearance::local_cover,
             yandex::covers::yandex_cover,
+            yandex::diagnostics::cover_stage,
             bass_level
         ])
         .run(tauri::generate_context!())

@@ -106,6 +106,15 @@ mod tests{
         let mut s=Style{blur:12,dim:48,glass:70,accent:"#f4cb55".into()};
         assert!(s.validate().is_ok());s.accent="red;display:none".into();assert!(s.validate().is_err());
     }
+    #[test]
+    fn cdn_jpeg_roundtrips_as_a_webview_data_url(){
+        let mut jpg=Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(400,400).write_to(&mut jpg,ImageFormat::Jpeg).unwrap();
+        let data=cdn_image(jpg.get_ref()).unwrap();
+        let bytes=STANDARD.decode(data.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(),400);
+        assert!(cdn_image(b"not an image").is_err());
+    }
     #[test]fn normalizes_images_and_rejects_nonimages(){
         let mut png=Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(600,300).write_to(&mut png,ImageFormat::Png).unwrap();

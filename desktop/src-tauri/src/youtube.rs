@@ -59,7 +59,7 @@ pub async fn youtube_check(video_id: String) -> Result<Eligibility, String> {
     let key = Zeroizing::new(std::env::var("YOUTUBE_DATA_API_KEY")
         .map_err(|_| "YouTube Data API ещё не настроен")?);
     if key.trim().is_empty() { return Err("YouTube Data API ещё не настроен".into()); }
-    let http = reqwest::Client::builder()
+    let http = reqwest::Client::builder().tls_built_in_native_certs(false)
         .https_only(true).redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(15))
         .build().map_err(|_| "Не удалось создать клиент YouTube")?;

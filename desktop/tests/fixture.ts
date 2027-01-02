@@ -87,6 +87,7 @@ export async function launch(page: Page, empty = false) {
               id: String(i + 1),
               title: titles[i],
               artists: artists[i],
+              albumId: String(100 + i),
               durationMs: 234000,
               coverUrl: i === 1 ? null : 'https://avatars.yandex.net/get-music-content/' + i + '/400x400',
             }));
@@ -187,6 +188,9 @@ export async function launch(page: Page, empty = false) {
               return (await coverPromise)[1];
             case 'local_cover':
               return (await coverPromise)[Number(p.path.split('/').pop().split('.')[0])];
+            case 'cover_stage':
+              (w.coverStages ??= []).push(p.stage);
+              return;
             case 'yandex_cover':
               (w.artRequests ??= []).push(p);
               return (await coverPromise)[Number(p.trackId) - 1];

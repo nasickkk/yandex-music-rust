@@ -1,3 +1,4 @@
+pub mod diagnostics;
 pub mod library;
 pub mod vibe;
 mod quality;
@@ -78,15 +79,20 @@ pub struct CatalogTrack {
     title: String,
     artists: String,
     album_title: Option<String>,
+    album_id: Option<String>,
     duration_ms: Option<u64>,
     cover_url: Option<String>,
 }
 
 impl From<Track> for CatalogTrack {
     fn from(t: Track) -> Self {
-        Self { id: t.id, title: t.title, artists: t.artists, album_title: t.album_title,
+        let cover_url=t.cover_uri.as_deref().and_then(safe_cover);
+        diagnostics::mark(match (&t.cover_uri,&cover_url) {
+            (None,_)=>"metadata.no_uri",(_,None)=>"metadata.rejected",_=>"metadata.uri"
+        });
+        Self { album_id:t.album_id.map(|id|id.to_string()),id: t.id, title: t.title, artists: t.artists, album_title: t.album_title,
             duration_ms: t.duration.map(|d| d.as_millis().min(u64::MAX as u128) as u64),
-            cover_url: t.cover_uri.as_deref().and_then(safe_cover) }
+            cover_url }
     }
 }
 
@@ -701,6 +707,15 @@ async fn library_request<T>(request: impl std::future::Future<Output=Result<T,ya
 mod tests {
     use super::*;
 
+    #[test]
+    fn radio_ipc_preserves_album_when_track_cover_is_missing() {
+        let t=Track { id:"7".into(),title:"test".into(),artists:String::new(),artist_refs:vec![],
+            cover_uri:None,duration:None,album_id:Some(42),album_title:None,genre_id:None };
+        let page=RadioPage{generation:1,batch_id:"test".into(),tracks:vec![t.into()]};
+        let dto=serde_json::to_value(page).unwrap();
+        assert_eq!(dto["tracks"][0]["albumId"],"42");
+        assert!(dto["tracks"][0]["coverUrl"].is_null());
+    }
     #[test]
     fn cover_url_is_restricted_to_https_cdn(){
         let good=safe_cover("avatars.yandex.net/get-music-content/123/abc/%%").unwrap();
