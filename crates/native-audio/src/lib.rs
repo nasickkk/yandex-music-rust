@@ -1,13 +1,27 @@
-//! Standalone local playback prototype. No WebView or network dependencies.
+//! Native playback worker. No WebView or network dependencies.
 pub mod equalizer;
+pub mod gain;
 pub mod meter;
-use meter::{MeterHub,Metered};
+mod rate;
 use equalizer::{EqControl, Equalizer};
+use gain::{Fader, Output};
+use meter::{MeterHub, Metered};
 use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
-use std::{fs::File, path::Path, sync::mpsc, thread, time::{Duration, Instant}};
+use std::{
+    fs::File,
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase { Idle, Playing, Paused, Ended }
+pub enum Phase {
+    Idle,
+    Playing,
+    Paused,
+    Ended,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -20,9 +34,20 @@ pub struct Snapshot {
 }
 
 pub enum Command {
-    Play { attempt: u64, path: std::path::PathBuf },
-    PlayMemory { attempt: u64, bytes: Vec<u8> },
-    Pause, Resume, Stop, Seek(Duration), Volume(f32), Status,
+    Play {
+        attempt: u64,
+        path: std::path::PathBuf,
+    },
+    PlayMemory {
+        attempt: u64,
+        bytes: Vec<u8>,
+    },
+    Pause,
+    Resume,
+    Stop,
+    Seek(Duration),
+    Volume(f32),
+    Status,
 }
 
 pub const MAX_MEMORY_AUDIO_BYTES: usize = 24 * 1024 * 1024;
@@ -35,102 +60,166 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn spawn() -> Result<Self, String> { Self::spawn_with_eq(EqControl::default()) }
+    pub fn spawn() -> Result<Self, String> {
+        Self::spawn_with_eq(EqControl::default())
+    }
 
-    pub fn spawn_with_eq(eq: EqControl) -> Result<Self, String> { Self::spawn_with_meter(eq,MeterHub::default()) }
+    pub fn spawn_with_eq(eq: EqControl) -> Result<Self, String> {
+        Self::spawn_with_meter(eq, MeterHub::default())
+    }
 
-    pub fn spawn_with_meter(eq:EqControl,meter:MeterHub)->Result<Self,String>{
+    pub fn spawn_with_meter(eq: EqControl, meter: MeterHub) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel::<Request>(16);
         let (ready_tx, ready_rx) = mpsc::channel();
-        thread::Builder::new().name("native-audio".into()).spawn(move || {
-            // Device and Player stay on the worker thread for their whole lifetime.
-            let device = match DeviceSinkBuilder::open_default_sink() {
-                Ok(d) => d,
-                Err(e) => { let _ = ready_tx.send(Err(e.to_string())); return; }
-            };
-            let mut player = Player::connect_new(device.mixer());
-            let mut state = Snapshot {
-                attempt: 0, phase: Phase::Idle, position: Duration::ZERO,
-                duration: None, volume: 1.0, played: Duration::ZERO,
-            };
-            if ready_tx.send(Ok(())).is_err() { return; }
-            let mut last_tick = Instant::now();
-            while let Ok((cmd, reply)) = rx.recv() {
-                let elapsed = last_tick.elapsed();
-                if matches!(state.phase, Phase::Playing | Phase::Paused) {
-                    let previous = state.position;
-                    let was_playing = state.phase == Phase::Playing;
-                    if player.empty() {
-                        state.phase = Phase::Ended;
-                        state.position = state.duration.unwrap_or_else(|| player.get_pos());
-                    } else { state.position = player.get_pos(); }
-                    if was_playing {
-                        state.played = state.played.saturating_add(played_delta(previous, state.position, elapsed));
+        thread::Builder::new()
+            .name("native-audio".into())
+            .spawn(move || {
+                // Device and Player stay on the worker thread for their whole lifetime.
+                let device = match DeviceSinkBuilder::open_default_sink() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e.to_string()));
+                        return;
                     }
+                };
+                let mut player = Player::connect_new(device.mixer());
+                let mut fader = Fader::default();
+                let mut state = Snapshot {
+                    attempt: 0,
+                    phase: Phase::Idle,
+                    position: Duration::ZERO,
+                    duration: None,
+                    volume: 1.0,
+                    played: Duration::ZERO,
+                };
+                if ready_tx.send(Ok(())).is_err() {
+                    return;
                 }
-                let result = (|| -> Result<(), String> {
-                    match cmd {
-                        Command::Play { attempt, path } => {
-                            if attempt <= state.attempt { return Err("stale playback attempt".into()); }
-                            // Prepare the new decoder before stopping the old player.
-                            let decoder = decode(&path)?;
-                            let duration = decoder.total_duration();
-                            player.stop();
-                            player = Player::connect_new(device.mixer());
-                            player.set_volume(state.volume);
-                            player.append(Metered::new(Equalizer::new(decoder, eq.clone()),meter.begin(attempt)));
-                            state = Snapshot { attempt, phase: Phase::Playing,
-                                position: Duration::ZERO, played: Duration::ZERO, duration, volume: state.volume };
+                let mut last_tick = Instant::now();
+                while let Ok((cmd, reply)) = rx.recv() {
+                    let elapsed = last_tick.elapsed();
+                    if matches!(state.phase, Phase::Playing | Phase::Paused) {
+                        let previous = state.position;
+                        let was_playing = state.phase == Phase::Playing;
+                        if player.empty() {
+                            state.phase = Phase::Ended;
+                            state.position = state.duration.unwrap_or_else(|| player.get_pos());
+                        } else {
+                            state.position = player.get_pos();
                         }
-                        Command::PlayMemory { attempt, bytes } => {
-                            if attempt <= state.attempt { return Err("stale playback attempt".into()); }
-                            if bytes.is_empty() || bytes.len() > MAX_MEMORY_AUDIO_BYTES {
-                                return Err("audio buffer outside allowed size".into());
-                            }
-                            let decoder = Decoder::try_from(std::io::Cursor::new(bytes))
-                                .map_err(|_| "could not decode network audio".to_string())?;
-                            let duration = decoder.total_duration();
-                            player.stop();
-                            player = Player::connect_new(device.mixer());
-                            player.set_volume(state.volume);
-                            player.append(Metered::new(Equalizer::new(decoder, eq.clone()),meter.begin(attempt)));
-                            state = Snapshot { attempt, phase: Phase::Playing,
-                                position: Duration::ZERO, played: Duration::ZERO, duration, volume: state.volume };
+                        if was_playing {
+                            state.played = state.played.saturating_add(played_delta(
+                                previous,
+                                state.position,
+                                elapsed,
+                            ));
                         }
-                        Command::Pause if state.phase == Phase::Playing => {
-                            player.pause(); state.phase = Phase::Paused;
-                        }
-                        Command::Resume if state.phase == Phase::Paused => {
-                            player.play(); state.phase = Phase::Playing;
-                        }
-                        Command::Pause | Command::Resume => {}
-                        Command::Stop => {
-                            player.stop(); meter.clear(); state.phase = Phase::Idle;
-                            state.position = Duration::ZERO; state.duration = None;
-                        }
-                        Command::Seek(pos) => {
-                            if !matches!(state.phase, Phase::Playing | Phase::Paused) {
-                                return Err("no active track".into());
-                            }
-                            if state.duration.is_some_and(|d| pos > d) {
-                                return Err("position exceeds track duration".into());
-                            }
-                            player.try_seek(pos).map_err(|e| e.to_string())?;
-                            state.position = pos;
-                        }
-                        Command::Volume(v) => {
-                            validate_volume(v)?;
-                            player.set_volume(v); state.volume = v;
-                        }
-                        Command::Status => {}
                     }
-                    Ok(())
-                })().map(|_| state.clone());
-                last_tick = Instant::now();
-                let _ = reply.send(result);
-            }
-            player.stop();
-        }).map_err(|e| e.to_string())?;
+                    let result = (|| -> Result<(), String> {
+                        match cmd {
+                            Command::Play { attempt, .. } | Command::PlayMemory { attempt, .. } => {
+                                if attempt <= state.attempt {
+                                    return Err("stale playback attempt".into());
+                                }
+                                // Both sources use one identical render graph. Decode and design the FIR before retiring the old player.
+                                let decoder: Box<dyn Source + Send> = match cmd {
+                                    Command::Play { path, .. } => Box::new(decode(&path)?),
+                                    Command::PlayMemory { bytes, .. } => {
+                                        if bytes.is_empty() || bytes.len() > MAX_MEMORY_AUDIO_BYTES
+                                        {
+                                            return Err("audio buffer outside allowed size".into());
+                                        }
+                                        Box::new(
+                                            Decoder::try_from(std::io::Cursor::new(bytes))
+                                                .map_err(|_| {
+                                                    "could not decode network audio".to_string()
+                                                })?,
+                                        )
+                                    }
+                                    _ => unreachable!(),
+                                };
+                                let duration = decoder.total_duration();
+                                let source =
+                                    rate::DeviceRate::new(decoder, device.config().sample_rate());
+                                if state.phase == Phase::Playing {
+                                    fader.fade_out();
+                                }
+                                player.stop();
+                                player = Player::connect_new(device.mixer());
+                                fader = Fader::default();
+                                fader.set(state.volume);
+                                player.append(Output::new(
+                                    Metered::new(
+                                        Equalizer::new(source, eq.clone()),
+                                        meter.begin(attempt),
+                                    ),
+                                    fader.clone(),
+                                ));
+                                state = Snapshot {
+                                    attempt,
+                                    phase: Phase::Playing,
+                                    position: Duration::ZERO,
+                                    played: Duration::ZERO,
+                                    duration,
+                                    volume: state.volume,
+                                };
+                            }
+                            Command::Pause if state.phase == Phase::Playing => {
+                                fader.fade_out();
+                                player.pause();
+                                state.phase = Phase::Paused;
+                            }
+                            Command::Resume if state.phase == Phase::Paused => {
+                                fader.set(state.volume);
+                                player.play();
+                                state.phase = Phase::Playing;
+                            }
+                            Command::Pause | Command::Resume => {}
+                            Command::Stop => {
+                                if state.phase == Phase::Playing {
+                                    fader.fade_out();
+                                }
+                                player.stop();
+                                meter.clear();
+                                state.phase = Phase::Idle;
+                                state.position = Duration::ZERO;
+                                state.duration = None;
+                            }
+                            Command::Seek(pos) => {
+                                if !matches!(state.phase, Phase::Playing | Phase::Paused) {
+                                    return Err("no active track".into());
+                                }
+                                if state.duration.is_some_and(|d| pos > d) {
+                                    return Err("position exceeds track duration".into());
+                                }
+                                if state.phase == Phase::Playing {
+                                    fader.fade_out();
+                                }
+                                let seek = player.try_seek(pos);
+                                if state.phase == Phase::Playing {
+                                    fader.set(state.volume);
+                                }
+                                seek.map_err(|e| e.to_string())?;
+                                state.position = pos;
+                            }
+                            Command::Volume(v) => {
+                                validate_volume(v)?;
+                                if state.phase == Phase::Playing {
+                                    fader.set(v);
+                                }
+                                state.volume = v;
+                            }
+                            Command::Status => {}
+                        }
+                        Ok(())
+                    })()
+                    .map(|_| state.clone());
+                    last_tick = Instant::now();
+                    let _ = reply.send(result);
+                }
+                player.stop();
+            })
+            .map_err(|e| e.to_string())?;
         ready_rx.recv().map_err(|e| e.to_string())??;
         Ok(Self { tx })
     }
@@ -138,7 +227,9 @@ impl Engine {
     /// Synchronous request; UI integration must call this off the UI thread.
     pub fn request(&self, command: Command) -> Response {
         let (tx, rx) = mpsc::channel();
-        self.tx.send((command, tx)).map_err(|_| "audio worker stopped".to_string())?;
+        self.tx
+            .send((command, tx))
+            .map_err(|_| "audio worker stopped".to_string())?;
         rx.recv().map_err(|_| "audio worker stopped".to_string())?
     }
 }
@@ -155,8 +246,11 @@ fn decode(path: &Path) -> Result<Decoder<std::io::BufReader<File>>, String> {
 }
 
 fn validate_volume(v: f32) -> Result<(), String> {
-    if v.is_finite() && (0.0..=1.0).contains(&v) { Ok(()) }
-    else { Err("volume must be between 0 and 1".into()) }
+    if v.is_finite() && (0.0..=1.0).contains(&v) {
+        Ok(())
+    } else {
+        Err("volume must be between 0 and 1".into())
+    }
 }
 
 #[cfg(test)]
@@ -166,12 +260,18 @@ mod tests {
     fn wav() -> Vec<u8> {
         let mut b = Vec::new();
         let data_len = 1600u32;
-        b.extend(b"RIFF"); b.extend((36 + data_len).to_le_bytes());
-        b.extend(b"WAVEfmt "); b.extend(16u32.to_le_bytes());
-        b.extend(1u16.to_le_bytes()); b.extend(1u16.to_le_bytes());
-        b.extend(8000u32.to_le_bytes()); b.extend(16000u32.to_le_bytes());
-        b.extend(2u16.to_le_bytes()); b.extend(16u16.to_le_bytes());
-        b.extend(b"data"); b.extend(data_len.to_le_bytes());
+        b.extend(b"RIFF");
+        b.extend((36 + data_len).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(8000u32.to_le_bytes());
+        b.extend(16000u32.to_le_bytes());
+        b.extend(2u16.to_le_bytes());
+        b.extend(16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend(data_len.to_le_bytes());
         b.resize(44 + data_len as usize, 0);
         b
     }
@@ -198,6 +298,8 @@ mod tests {
         for v in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
             assert!(validate_volume(v).is_err());
         }
-        for v in [0.0, 0.5, 1.0] { assert!(validate_volume(v).is_ok()); }
+        for v in [0.0, 0.5, 1.0] {
+            assert!(validate_volume(v).is_ok());
+        }
     }
 }

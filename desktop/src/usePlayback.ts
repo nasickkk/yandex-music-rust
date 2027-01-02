@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { useVolume } from './useVolume';
 import { useCurrentCover } from './TrackCover';
 import type { ExternalView, ExternalReply } from './YoutubeFrame';
 import { message, type LibraryTrack, type RemoteTrack, type RadioPage } from './model';
@@ -27,8 +28,7 @@ type AudioStatus = {
 type AudioAction =
   | { type: 'play'; path: string }
   | { type: 'pause' | 'resume' | 'stop' | 'status' }
-  | { type: 'seek'; seconds: number }
-  | { type: 'volume'; value: number };
+  | { type: 'seek'; seconds: number };
 const name = (path: string) => path.split(/[/\\]/).pop() || path;
 
 export function usePlayback(
@@ -73,6 +73,7 @@ export function usePlayback(
     duration: null,
     volume: 1,
   });
+  const volume = useVolume(audio.volume, setError);
   const [audioBusy, setAudioBusy] = useState(false);
   const [compact, setCompact] = useState(false);
   const [mediaError, setMediaError] = useState('');
@@ -116,10 +117,7 @@ export function usePlayback(
     setAudioBusy(true);
     setError('');
     try {
-      const result =
-        action.type === 'volume'
-          ? await invoke<AudioStatus>('sound_volume', { value: action.value })
-          : await invoke<AudioStatus>('audio_command', { action });
+      const result = await invoke<AudioStatus>('audio_command', { action });
       setAudio(result);
       if (action.type === 'play') {
         setQueueAttempt(undefined);
@@ -509,7 +507,8 @@ export function usePlayback(
       ? selected
       : (remote ?? local);
   return {
-    audio,
+    audio: { ...audio, volume: volume.position },
+    volume,
     audioAction,
     playQueue,
     playRemote,

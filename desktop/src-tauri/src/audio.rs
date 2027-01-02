@@ -77,6 +77,7 @@ impl Controller {
         Ok(())
     }
 
+    pub(crate) fn eq_control(&self)->EqControl{self.eq.clone()}
     pub(crate) fn set_eq(&self, config: EqConfig) -> Result<(), String> {
         self.eq.set(config)
     }

@@ -251,3 +251,27 @@ test('five logo clicks trigger the effect and respect the cooldown', async ({ pa
   await expect(page.locator('.nocturn-egg')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('dragging previews sound before release, writes once and leaves transport enabled', async ({ page }) => {
+  const errors = await launch(page);
+  await button(page, 'Слушать').click();
+  const range = page.getByLabel('Громкость');
+  const r = (await range.boundingBox())!;
+  const y = r.y + r.height / 2;
+  await page.mouse.move(r.x + r.width * 0.62, y);
+  await page.mouse.down();
+  await page.mouse.move(r.x + 5, y, { steps: 10 });
+  const updates = () =>
+    page.evaluate(() => ((window as any).volumes as { value: number; persist: boolean }[]) || []);
+  await expect.poll(async () => (await updates()).some((u) => u.value < 0.1 && !u.persist)).toBe(true);
+  expect((await updates()).filter((u) => u.persist)).toHaveLength(0);
+  await expect(button(page, 'Пауза')).toBeEnabled();
+  await page.mouse.move(r.x + r.width * 0.76, y, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await updates()).filter((u) => u.persist).length).toBe(1);
+  const final = (await updates()).at(-1)!;
+  expect(final.persist).toBe(true);
+  expect(final.value).toBeGreaterThan(0.7);
+  expect(Number(await range.inputValue())).toBe(final.value);
+  expect(errors).toEqual([]);
+});

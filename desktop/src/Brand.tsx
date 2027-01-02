@@ -92,7 +92,7 @@ export function Brand({ volume, external }: { volume: number; external: boolean 
         void ctx
           .resume()
           .then(() => {
-            if (ctx.state === 'running') playBlast(ctx, volume);
+            if (ctx.state === 'running') playBlast(ctx, (10 ** (3 * volume) - 1) / 999);
           })
           .catch(() => {});
       }

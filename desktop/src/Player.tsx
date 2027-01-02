@@ -28,6 +28,7 @@ function Range({
   step,
   disabled,
   commit,
+  preview,
 }: {
   max: number;
   value: number;
@@ -35,9 +36,16 @@ function Range({
   step: number;
   disabled: boolean;
   commit: (v: number) => void;
+  preview?: (v: number) => void;
 }) {
   const [draft, setDraft] = useState<number>();
   const dragging = useRef(false);
+  const finish = (el: HTMLInputElement) => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    commit(el.valueAsNumber);
+    setDraft(undefined);
+  };
   const n = draft ?? Math.min(value, max);
   return (
     <input
@@ -54,40 +62,35 @@ function Range({
         dragging.current = true;
         e.currentTarget.setPointerCapture(e.pointerId);
       }}
-      onPointerUp={(e) => {
-        if (dragging.current) commit(e.currentTarget.valueAsNumber);
-        dragging.current = false;
-        setDraft(undefined);
-      }}
-      onLostPointerCapture={() => {
-        dragging.current = false;
-        setDraft(undefined);
-      }}
+      onPointerUp={(e) => finish(e.currentTarget)}
+      onLostPointerCapture={(e) => finish(e.currentTarget)}
+      onPointerCancel={(e) => finish(e.currentTarget)}
       onChange={(e) => {
-        if (dragging.current) setDraft(e.target.valueAsNumber);
-        else commit(e.target.valueAsNumber);
+        if (dragging.current) {
+          setDraft(e.target.valueAsNumber);
+          preview?.(e.target.valueAsNumber);
+        } else commit(e.target.valueAsNumber);
       }}
     />
   );
 }
 function Volume() {
   const { player: p } = useApp();
-  const last = useRef(1);
-  const set = (value: number) => void p.audioAction({ type: 'volume', value });
-  const volume = p.audio.volume;
+  const { position, commit, preview, toggle } = p.volume;
   return (
     <div className="volume">
-      <Icon
-        label={volume ? 'Выключить звук' : 'Включить звук'}
-        disabled={p.busy}
-        onClick={() => {
-          if (volume) last.current = volume;
-          set(volume ? 0 : last.current);
-        }}
-      >
-        {volume ? <Volume2 /> : <VolumeX />}
+      <Icon label={position ? 'Выключить звук' : 'Включить звук'} onClick={toggle}>
+        {position ? <Volume2 /> : <VolumeX />}
       </Icon>
-      <Range max={1} value={volume} step={0.01} label="Громкость" disabled={p.busy} commit={set} />
+      <Range
+        max={1}
+        value={position}
+        step={0.01}
+        label="Громкость"
+        disabled={false}
+        commit={commit}
+        preview={preview}
+      />
     </div>
   );
 }

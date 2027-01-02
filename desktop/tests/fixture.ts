@@ -193,6 +193,7 @@ export async function launch(page: Page, empty = false) {
               eq = p.settings;
               return eq;
             case 'sound_volume':
+              (w.volumes ??= []).push(p);
               audio.volume = p.value;
               return { ...audio };
             case 'audio_command':
