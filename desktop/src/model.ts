@@ -6,6 +6,8 @@ export type Page =
   | 'playlists'
   | 'playlist'
   | 'remotePlaylist'
+  | 'artist'
+  | 'album'
   | 'queue'
   | 'settings'
   | 'account'
@@ -35,10 +37,14 @@ export type RemotePlaylist = {
   title: string;
   count: number | null;
 };
+export type ArtistRef = { id: string | null; name: string };
+export type ArtistInfo = { id: string; name: string; coverUrl?: string | null };
+export type AlbumInfo = { id: string; title: string; artists: string; coverUrl?: string | null };
 export type RemoteTrack = {
   id: string;
   title: string;
   artists: string;
+  artistRefs?: ArtistRef[];
   albumId?: string | null;
   albumTitle?: string | null;
   durationMs?: number | null;

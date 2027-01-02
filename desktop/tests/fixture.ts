@@ -88,6 +88,7 @@ export async function launch(page: Page, empty = false) {
               title: titles[i],
               artists: artists[i],
               albumId: String(100 + i),
+              artistRefs: [{ id: String(1000 + i), name: artists[i] }],
               durationMs: 234000,
               coverUrl: i === 1 ? null : 'https://avatars.yandex.net/get-music-content/' + i + '/400x400',
             }));
@@ -153,6 +154,18 @@ export async function launch(page: Page, empty = false) {
                 page: 0,
                 lastPage: 0,
               };
+            case 'yandex_artist_search':
+              return { items: artists.flatMap((name, i) => name.includes(p.query) ? [{ id: String(1000 + i), name }] : []), page: 0, hasNext: false };
+            case 'yandex_artist_info':
+              return { id: p.artistId, name: artists[Number(p.artistId) - 1000] };
+            case 'yandex_artist_tracks':
+              return { items: (await remote()).filter((t) => t.artistRefs[0].id === p.artistId), page: 0, hasNext: false };
+            case 'yandex_artist_albums':
+              return { items: [{ id: '101', title: 'Тестовый альбом', artists: artists[Number(p.artistId) - 1000] }], page: 0, hasNext: false };
+            case 'yandex_album_tracks':
+              return { title: 'Тестовый альбом', artists: artists[1], year: 2020, tracks: (await remote()).filter((t) => t.albumId === p.albumId) };
+            case 'yandex_track_artists':
+              return (await remote()).find((t) => t.id === p.trackId)?.artistRefs ?? [];
             case 'yandex_playback_check':
               return { access: 'full', streamReady: true };
             case 'library_add':

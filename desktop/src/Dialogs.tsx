@@ -23,6 +23,7 @@ import { clock, isSaved, yandexId, type Modal } from './model';
 import { ArtForTrack, Icon, Meta } from './ui';
 import { PlaylistArt } from './TrackCover';
 import { PlaylistPicker } from './PlaylistPicker';
+import { TrackArtists } from './ArtistCatalog';
 
 import type { RadioMode } from './usePlayback';
 function StationOptions() {
@@ -302,6 +303,7 @@ function Options({ data: m }: { data: Modal }) {
         <ArtForTrack track={t} />
         <Meta title={t.title} artist={t.artists} />
       </div>
+      {id && profile && <TrackArtists track={t} />}
       {id && (
         <p className="id">
           Яндекс Музыка · ID {id}

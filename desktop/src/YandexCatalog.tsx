@@ -1,4 +1,5 @@
 import { VibeGenerator } from './VibeGenerator';
+import { ArtistSearch } from './ArtistCatalog';
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeft, ChevronLeft, ChevronRight, LogOut, UserRound } from 'lucide-react';
@@ -106,12 +107,13 @@ export function SearchPage() {
   const { tracks, profile, go, setError } = useApp();
   const [q, setQ] = useState('');
   const [remote, setRemote] = useState(!!profile);
+  const [scope, setScope] = useState<'tracks' | 'artists'>('tracks');
   const [request, setRequest] = useState({ query: '', page: 0 });
   const [result, setResult] = useState<Result>();
   const [loading, setLoading] = useState(false);
   const local = useMemo(() => (remote ? [] : tracks.filter((t) => matches(t, q))), [remote, tracks, q]);
   useEffect(() => {
-    if (!request.query || !profile || !remote) return;
+    if (!request.query || !profile || !remote || scope !== 'tracks') { setLoading(false); return; }
     let live = true;
     setLoading(true);
     setResult(undefined);
@@ -128,7 +130,7 @@ export function SearchPage() {
     return () => {
       live = false;
     };
-  }, [request, remote, profile]);
+  }, [request, remote, profile, scope]);
   return (
     <>
       <div className="page-title">
@@ -169,7 +171,11 @@ export function SearchPage() {
           Библиотека
         </button>
       </div>
-      {remote ? (
+      {remote && profile && <div className="tabs">
+        <button className={scope === 'tracks' ? 'selected' : ''} onClick={() => { setScope('tracks'); setRequest((r) => ({ ...r, page: 0 })); }}>Треки</button>
+        <button className={scope === 'artists' ? 'selected' : ''} onClick={() => { setScope('artists'); setRequest((r) => ({ ...r, page: 0 })); }}>Исполнители</button>
+      </div>}
+      {remote && scope === 'artists' && profile ? <ArtistSearch query={request.query} page={request.page} change={(page) => setRequest((r) => ({ ...r, page }))} /> : remote ? (
         !profile ? (
           <SignIn />
         ) : loading ? (

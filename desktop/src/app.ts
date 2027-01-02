@@ -27,6 +27,10 @@ export const pickFiles = (multiple: boolean) =>
 
 export function useAppState() {
   const [page, setPage] = useState<Page>('wave');
+  const [artistId, setArtistId] = useState<string>();
+  const [albumId, setAlbumId] = useState<string>();
+  const [catalogBack, setCatalogBack] = useState<Page>('search');
+  const [albumBack, setAlbumBack] = useState<Page>('search');
   const [returnPage, setReturnPage] = useState<Page>('wave');
   const [playlist, setPlaylist] = useState<Playlist>();
   const [remoteList, setRemoteList] = useState<RemotePlaylist>();
@@ -115,6 +119,16 @@ export function useAppState() {
     setModal(undefined);
     setError('');
     setPage(next);
+  }
+  function openArtist(id: string) {
+    if (page !== 'artist' && page !== 'album') setCatalogBack(page);
+    setArtistId(id);
+    go('artist');
+  }
+  function openAlbum(id: string) {
+    if (page !== 'album') setAlbumBack(page);
+    setAlbumId(id);
+    go('album');
   }
   function openPlaylist(p: Playlist) {
     setPlaylist(p);
@@ -252,6 +266,12 @@ export function useAppState() {
   return {
     page,
     go,
+    artistId,
+    albumId,
+    catalogBack,
+    albumBack,
+    openArtist,
+    openAlbum,
     returnPage,
     playlist,
     openPlaylist,

@@ -17,6 +17,7 @@ import './player.css';
 import './egg.css';
 import { AppContext, useApp, useAppState } from './app';
 import { Account, RemotePlaylistPage, SearchPage } from './YandexCatalog';
+import { ArtistPage, AlbumPage } from './ArtistCatalog';
 import { Library, Favorites, PlaylistPage, Playlists, Queue } from './Library';
 import { AudioSettings } from './AudioSettings';
 import { Appearance } from './Appearance';
@@ -112,6 +113,8 @@ function Screen() {
     playlists: <Playlists />,
     playlist: <PlaylistPage key={playlist?.id} />,
     remotePlaylist: <RemotePlaylistPage />,
+    artist: <ArtistPage />,
+    album: <AlbumPage />,
     queue: <Queue />,
     visualizer: <Focus />,
     settings: <Settings />,

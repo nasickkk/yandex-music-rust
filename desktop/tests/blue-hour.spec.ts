@@ -486,3 +486,23 @@ test('playlist picker adds remote and saved tracks directly, deduplicates and re
   await expect(page.locator('main .track-row')).toHaveCount(1);
   expect(errors).toEqual([]);
 });
+
+
+test('artist catalogue uses exact IDs, album navigation and track playback', async ({ page }) => {
+  const errors = await launch(page);
+  await button(page, 'Поиск').click();
+  await button(page, 'Исполнители').click();
+  await page.getByRole('textbox').fill('Мира');
+  await button(page, 'Найти').click();
+  await page.getByRole('button', { name: /Мира Ли.*Исполнитель/ }).click();
+  await expect(page.locator('main h1')).toHaveText('Мира Ли');
+  await expect(page.locator('main .track-row')).toHaveCount(1);
+  await button(page, 'Альбомы').click();
+  await page.getByRole('button', { name: /Тестовый альбом/ }).click();
+  await expect(page.locator('main h1')).toHaveText('Тестовый альбом');
+  await button(page, 'Слушать · Тихая вода').click();
+  await expect(page.locator('footer')).toContainText('Тихая вода');
+  await button(page, 'Назад').click();
+  await expect(page.locator('main h1')).toHaveText('Мира Ли');
+  expect(errors).toEqual([]);
+});

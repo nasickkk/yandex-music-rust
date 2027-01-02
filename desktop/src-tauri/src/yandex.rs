@@ -1,5 +1,6 @@
 pub mod diagnostics;
 pub mod library;
+pub mod artists;
 pub mod vibe;
 mod quality;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,6 +79,7 @@ pub struct CatalogTrack {
     id: String,
     title: String,
     artists: String,
+    artist_refs: Vec<artists::ArtistRef>,
     album_title: Option<String>,
     album_id: Option<String>,
     duration_ms: Option<u64>,
@@ -90,7 +92,7 @@ impl From<Track> for CatalogTrack {
         diagnostics::mark(match (&t.cover_uri,&cover_url) {
             (None,_)=>"metadata.no_uri",(_,None)=>"metadata.rejected",_=>"metadata.uri"
         });
-        Self { album_id:t.album_id.map(|id|id.to_string()),id: t.id, title: t.title, artists: t.artists, album_title: t.album_title,
+        Self { album_id:t.album_id.map(|id|id.to_string()),id: t.id, title: t.title, artists: t.artists, artist_refs: t.artist_refs.into_iter().map(Into::into).collect(), album_title: t.album_title,
             duration_ms: t.duration.map(|d| d.as_millis().min(u64::MAX as u128) as u64),
             cover_url }
     }
