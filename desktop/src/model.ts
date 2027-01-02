@@ -47,11 +47,13 @@ export type RemoteTrack = {
 export type Track = LibraryTrack | RemoteTrack;
 export type RadioPage = { generation: number; tracks: RemoteTrack[] };
 export type Modal =
-  | { type: 'create'; track?: LibraryTrack }
+  | { type: 'create'; track?: Track }
   | { type: 'rename'; playlist: Playlist }
   | { type: 'delete'; playlist: Playlist }
   | { type: 'track'; track: Track; playlist?: number }
-  | { type: 'add' | 'remove'; track: LibraryTrack; playlist?: number }
+  | { type: 'add'; track: Track }
+  | { type: 'remove'; track: LibraryTrack; playlist?: number }
+  | { type: 'playlist-picker'; playlist: Playlist; members: LibraryTrack[] }
   | { type: 'import' | 'wave' | 'logout' };
 export function isSaved(t: Track): t is LibraryTrack {
   return 'sourceId' in t;

@@ -113,7 +113,7 @@ function Collection({ tracks, playlist }: { tracks: LibraryTrack[]; playlist?: n
       ) : (
         <Empty title={playlist ? 'Плейлист пока пуст' : 'Здесь пока нет треков'}>
           {playlist ? (
-            <p>Откройте меню трека в библиотеке и выберите «В плейлист».</p>
+            <p>Нажмите «Добавить треки», чтобы выбрать музыку из библиотеки или Яндекс Музыки.</p>
           ) : (
             <button onClick={() => setModal({ type: 'import' })}>Добавить музыку</button>
           )}
@@ -196,6 +196,9 @@ export function PlaylistPage() {
           <h1>{playlist.title}</h1>
           <p>{trackCount(playlist.count)} · На устройстве</p>
           <div className="actions">
+            <button className="primary" disabled={!items} onClick={() => items && setModal({ type: 'playlist-picker', playlist, members: items })}>
+              <Plus />Добавить треки
+            </button>
             <button onClick={() => setModal({ type: 'rename', playlist })}>
               <Pencil />
               Переименовать

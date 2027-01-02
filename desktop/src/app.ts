@@ -223,6 +223,29 @@ export function useAppState() {
       )
     );
   }
+  async function addToPlaylist(playlist: number, track: Track) {
+    if (isSaved(track)) {
+      await invoke('library_playlist_add', { playlist, track: track.id });
+    } else {
+      await invoke('library_playlist_add_remote', {
+        playlist,
+        track: { sourceKind: 'yandex', sourceId: track.id, title: track.title, artists: track.artists },
+      });
+    }
+    changed();
+    notify('Трек добавлен в плейлист');
+  }
+  async function createPlaylistWithTrack(title: string, track: Track) {
+    const id = isSaved(track)
+      ? await invoke<number>('library_playlist_create_with_track', { title, track: track.id })
+      : await invoke<number>('library_save_mix', {
+          title,
+          tracks: [{ sourceKind: 'yandex', sourceId: track.id, title: track.title, artists: track.artists }],
+        });
+    changed();
+    notify('Трек добавлен в плейлист');
+    openPlaylist({ id, title, count: 1 });
+  }
   function isCurrent(t: Track) {
     return !!player.currentTrack && trackKey(player.currentTrack) === trackKey(t);
   }
@@ -259,6 +282,8 @@ export function useAppState() {
     liked,
     like,
     saveTrack,
+    addToPlaylist,
+    createPlaylistWithTrack,
     setRemoteLikes,
     likesRevision,
     isCurrent,

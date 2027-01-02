@@ -682,3 +682,15 @@ button.danger {
 .track-main[aria-pressed='true'] .number {
   color: var(--accent);
 }
+
+/* Playlist picker uses the existing modal, cover and tab styles. */
+dialog.playlist-picker-dialog { width: min(660px, 93vw); }
+.playlist-picker { min-width: 0; display: grid; gap: 10px; }
+.playlist-picker h2, .playlist-picker p { margin: 0; }
+.playlist-picker .tabs { flex-wrap: wrap; margin: 0; }
+dialog form.picker-search { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.picker-search .filter { min-width: 0; flex: 1; }
+dialog .picker-search .filter input { border: 0; background: transparent; padding: 0; }
+.picker-tracks { display: grid; max-height: 46vh; overflow-y: auto; }
+.picker-track { display: grid; grid-template-columns: 44px minmax(0, 1fr) 40px; align-items: center; gap: 12px; padding: 6px 0; min-width: 0; }
+.picker-track .row-art, .picker-track .cover { --size: 44px; width: 44px; height: 44px; }

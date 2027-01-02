@@ -458,3 +458,31 @@ test('covers recover in place from missing or corrupt IPC data and report only s
   expect(await page.evaluate(() => (window as any).first['2'].albumId)).toBe('101');
   expect(errors).toEqual([]);
 });
+
+
+test('playlist picker adds remote and saved tracks directly, deduplicates and reorders', async ({ page }) => {
+  const errors = await launch(page);
+  const dialog = page.getByRole('dialog');
+  await button(page, 'Создать плейлист').click();
+  await dialog.getByRole('textbox').fill('Новая подборка');
+  await dialog.getByRole('button', { name: 'Создать', exact: true }).click();
+  await expect(page.locator('main h1')).toHaveText('Новая подборка');
+  await button(page, 'Добавить треки').click();
+  await dialog.getByRole('textbox').fill('Тихая вода');
+  await dialog.getByRole('button', { name: 'Найти', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Добавить · Тихая вода', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Уже в плейлисте · Тихая вода' })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Библиотека', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Добавить · После дождя', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Уже в плейлисте · После дождя' })).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  await expect(page.locator('main .track-row')).toHaveCount(2);
+  await button(page, 'Действия · После дождя').click();
+  await dialog.getByRole('button', { name: 'Выше в плейлисте', exact: true }).click();
+  await expect(page.locator('main .track-row').first()).toContainText('После дождя');
+  await button(page, 'Действия · Тихая вода').click();
+  await dialog.getByRole('button', { name: 'Убрать из плейлиста', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Убрать', exact: true }).click();
+  await expect(page.locator('main .track-row')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});

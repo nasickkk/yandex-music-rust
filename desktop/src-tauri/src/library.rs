@@ -84,6 +84,50 @@ impl Store {
         self.0.execute("INSERT INTO library_playlist(title) VALUES(?1)",[title]).map_err(err)?;
         Ok(self.0.last_insert_rowid())
     }
+    fn playlist_add_remote(&self, playlist: i64, track: NewTrack) -> Result<(), String> {
+        if track.source_kind != "yandex" { return Err("Некорректный источник".into()); }
+        let track = track.normalize()?;
+        let tx = self.0.unchecked_transaction().map_err(err)?;
+        let id = self.library_add(&track)?;
+        self.playlist_add(playlist, id)?;
+        tx.commit().map_err(err)
+    }
+    fn playlist_create_with_track(&self, title: &str, track: i64) -> Result<i64, String> {
+        let tx = self.0.unchecked_transaction().map_err(err)?;
+        let id = self.playlist_create(title)?;
+        self.playlist_add(id, track)?;
+        tx.commit().map_err(err)?;
+        Ok(id)
+    }
+    fn playlist_move(&self, playlist: i64, track: i64, direction: i64) -> Result<(), String> {
+        if ![-1, 1].contains(&direction) { return Err("Некорректное направление".into()); }
+        let tx = self.0.unchecked_transaction().map_err(err)?;
+        let position: i64 = self.0.query_row(
+            "SELECT position FROM library_playlist_track WHERE playlist_id=?1 AND track_id=?2",
+            params![playlist, track], |r| r.get(0)
+        ).map_err(err)?;
+        use rusqlite::OptionalExtension;
+        let sql = if direction < 0 {
+            "SELECT track_id,position FROM library_playlist_track WHERE playlist_id=?1 AND position<?2 ORDER BY position DESC LIMIT 1"
+        } else {
+            "SELECT track_id,position FROM library_playlist_track WHERE playlist_id=?1 AND position>?2 ORDER BY position ASC LIMIT 1"
+        };
+        let other: Option<(i64, i64)> = self.0.query_row(sql, params![playlist, position], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(err)?;
+        if let Some((neighbor, neighbor_position)) = other {
+            let temporary: i64 = self.0.query_row(
+                "SELECT COALESCE(MAX(position),-1)+1 FROM library_playlist_track WHERE playlist_id=?1",
+                [playlist], |r| r.get(0)
+            ).map_err(err)?;
+            let update = |id, pos| self.0.execute(
+                "UPDATE library_playlist_track SET position=?3 WHERE playlist_id=?1 AND track_id=?2",
+                params![playlist, id, pos]
+            ).map_err(err);
+            update(track, temporary)?;
+            update(neighbor, position)?;
+            update(track, neighbor_position)?;
+        }
+        tx.commit().map_err(err)
+    }
     fn playlist_add(&self,playlist:i64,track:i64)->Result<(),String>{
         self.0.execute("INSERT INTO library_playlist_track(playlist_id,track_id,position)
             VALUES(?1,?2,(SELECT COALESCE(MAX(position),-1)+1 FROM library_playlist_track WHERE playlist_id=?1))
@@ -151,6 +195,18 @@ pub fn library_playlist_add(playlist:i64,track:i64,db:State<'_,Db>)->Result<(),S
     db.lock().map_err(|_|"Ошибка базы данных")?.playlist_add(playlist,track)
 }
 #[tauri::command]
+pub fn library_playlist_add_remote(playlist: i64, track: NewTrack, db: State<'_, Db>) -> Result<(), String> {
+    db.lock().map_err(|_| "Ошибка базы данных")?.playlist_add_remote(playlist, track)
+}
+#[tauri::command]
+pub fn library_playlist_create_with_track(title: String, track: i64, db: State<'_, Db>) -> Result<i64, String> {
+    db.lock().map_err(|_| "Ошибка базы данных")?.playlist_create_with_track(&title, track)
+}
+#[tauri::command]
+pub fn library_playlist_move(playlist: i64, track: i64, direction: i64, db: State<'_, Db>) -> Result<(), String> {
+    db.lock().map_err(|_| "Ошибка базы данных")?.playlist_move(playlist, track, direction)
+}
+#[tauri::command]
 pub fn library_playlist_remove(playlist:i64,track:i64,db:State<'_,Db>)->Result<(),String>{
     db.lock().map_err(|_|"Ошибка базы данных")?.0.execute("DELETE FROM library_playlist_track WHERE playlist_id=?1 AND track_id=?2",params![playlist,track]).map_err(err)?;
     Ok(())
@@ -161,6 +217,36 @@ mod tests {
     use super::*;
     fn db()->Store{Store::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap()}
     fn track(id:&str)->NewTrack{NewTrack{source_kind:"yandex".into(),source_id:id.into(),title:"test".into(),artists:"artist".into()}}
+    #[test]
+    fn remote_add_is_atomic_and_deduplicated() {
+        let db = db();
+        assert!(db.playlist_add_remote(999, track("1")).is_err());
+        assert!(db.library_list(None).unwrap().is_empty());
+        assert!(db.playlist_create_with_track("Missing", 999).is_err());
+        let count: i64 = db.0.query_row("SELECT COUNT(*) FROM library_playlist", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+        let id = db.library_add(&track("2")).unwrap();
+        let p = db.playlist_create_with_track("Mix", id).unwrap();
+        db.playlist_add_remote(p, track("1")).unwrap();
+        db.playlist_add_remote(p, track("1")).unwrap();
+        assert_eq!(db.library_list(Some(p)).unwrap().iter().map(|t| t.source_id.as_str()).collect::<Vec<_>>(), vec!["2", "1"]);
+    }
+    #[test]
+    fn playlist_moves_with_gaps_and_keeps_membership() {
+        let db = db();
+        let a = db.library_add(&track("1")).unwrap();
+        let b = db.library_add(&track("2")).unwrap();
+        let c = db.library_add(&track("3")).unwrap();
+        let p = db.playlist_create("Mix").unwrap();
+        for id in [a,b,c] { db.playlist_add(p,id).unwrap(); }
+        db.0.execute("DELETE FROM library_playlist_track WHERE playlist_id=?1 AND track_id=?2", params![p,b]).unwrap();
+        db.playlist_move(p,c,-1).unwrap();
+        db.playlist_move(p,c,-1).unwrap();
+        assert_eq!(db.library_list(Some(p)).unwrap().iter().map(|t| t.id).collect::<Vec<_>>(), vec![c,a]);
+        db.playlist_move(p,c,1).unwrap();
+        assert_eq!(db.library_list(Some(p)).unwrap().iter().map(|t| t.id).collect::<Vec<_>>(), vec![a,c]);
+        assert!(db.playlist_move(p,c,0).is_err());
+    }
     #[test]
     fn saving_mix_rolls_back_both_playlist_and_tracks_on_error(){
         let db=db();

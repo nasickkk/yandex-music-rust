@@ -160,12 +160,12 @@ export async function launch(page: Page, empty = false) {
               return [42];
             case 'library_list':
               return structuredClone(
-                p.playlist
-                  ? saved.filter((t) => !members[p.playlist] || members[p.playlist].includes(t.id))
+                p.playlist && members[p.playlist]
+                  ? members[p.playlist].map((id) => saved.find((t) => t.id === id))
                   : saved
               );
             case 'library_playlists':
-              return structuredClone(lists);
+              return structuredClone(lists.map((l) => ({ ...l, count: members[l.id]?.length ?? l.count })));
             case 'library_favorite':
               saved.find((t) => t.id === p.id)!.favorite = p.favorite;
               return;
@@ -177,8 +177,32 @@ export async function launch(page: Page, empty = false) {
               lists.find((t) => t.id === p.id)!.title = p.title;
               return;
             case 'library_playlist_add':
-              members[p.playlist].push(p.track);
+            case 'library_playlist_add_remote': {
+              const item = cmd === 'library_playlist_add_remote' ? p.track : undefined;
+              let id = p.track;
+              if (item) {
+                let found = saved.find((t) => t.sourceKind === 'yandex' && t.sourceId === item.sourceId);
+                if (!found) {
+                  found = { id: Math.max(0, ...saved.map((t) => t.id)) + 1, favorite: false, ...item };
+                  saved.push(found!);
+                }
+                id = found!.id;
+              }
+              const list = (members[p.playlist] ??= saved.map((t) => t.id));
+              if (!list.includes(id)) list.push(id);
               return;
+            }
+            case 'library_playlist_remove':
+              members[p.playlist] = members[p.playlist].filter((id) => id !== p.track);
+              return;
+            case 'library_playlist_move': {
+              const list = members[p.playlist];
+              const index = list.indexOf(p.track);
+              const other = index + p.direction;
+              if (index >= 0 && other >= 0 && other < list.length)
+                [list[index], list[other]] = [list[other], list[index]];
+              return;
+            }
             case 'library_delete_playlist':
               lists = lists.filter((t) => t.id !== p.id);
               return;

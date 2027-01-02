@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowDownToLine,
+  ArrowDown,
+  ArrowUp,
   AudioLines,
   CheckCircle2,
   FileMusic,
@@ -20,6 +22,7 @@ import { useApp } from './app';
 import { clock, isSaved, yandexId, type Modal } from './model';
 import { ArtForTrack, Icon, Meta } from './ui';
 import { PlaylistArt } from './TrackCover';
+import { PlaylistPicker } from './PlaylistPicker';
 
 import type { RadioMode } from './usePlayback';
 function StationOptions() {
@@ -77,6 +80,8 @@ function Options({ data: m }: { data: Modal }) {
     importMusic,
     setModal,
     saveTrack,
+    addToPlaylist,
+    createPlaylistWithTrack,
     replace,
     notify,
     isCurrent,
@@ -193,10 +198,10 @@ function Options({ data: m }: { data: Modal }) {
                 await mutate('library_rename_playlist', { id: m.playlist.id, title });
                 return;
               }
-              const id = await invoke<number>('library_create_playlist', { title });
-              if (m.track)
-                await mutate('library_playlist_add', { playlist: id, track: m.track.id }, 'Трек добавлен');
-              else {
+              if (m.track) {
+                await createPlaylistWithTrack(title, m.track);
+              } else {
+                const id = await invoke<number>('library_create_playlist', { title });
                 changed();
                 openPlaylist({ id, title, count: 0 });
               }
@@ -262,6 +267,8 @@ function Options({ data: m }: { data: Modal }) {
         </button>
       </>
     );
+  if (m.type === 'playlist-picker')
+    return <PlaylistPicker key={m.playlist.id} playlist={m.playlist} members={m.members} />;
   if (m.type === 'add')
     return (
       <>
@@ -274,9 +281,10 @@ function Options({ data: m }: { data: Modal }) {
           <button
             key={item.id}
             onClick={() =>
-              void run(() =>
-                mutate('library_playlist_add', { playlist: item.id, track: m.track.id }, 'Трек добавлен')
-              )
+              void run(async () => {
+                await addToPlaylist(item.id, m.track);
+                setModal(undefined);
+              })
             }
           >
             <PlaylistArt id={item.id} />
@@ -300,14 +308,27 @@ function Options({ data: m }: { data: Modal }) {
           {!isSaved(t) && t.albumTitle ? ' · ' + t.albumTitle : ''}
         </p>
       )}
-      {isSaved(t) ? (
-        <button onClick={() => setModal({ type: 'add', track: t })}>
-          <ListPlus />В плейлист
-        </button>
-      ) : (
+      <button onClick={() => setModal({ type: 'add', track: t })}>
+        <ListPlus />В плейлист
+      </button>
+      {!isSaved(t) && (
         <button onClick={() => saveTrack(t)}>
           <ArrowDownToLine />В мою библиотеку
         </button>
+      )}
+      {isSaved(t) && m.playlist !== undefined && (
+        <>
+          <button onClick={() => void run(() => mutate('library_playlist_move', {
+            playlist: m.playlist, track: t.id, direction: -1,
+          }))}>
+            <ArrowUp />Выше в плейлисте
+          </button>
+          <button onClick={() => void run(() => mutate('library_playlist_move', {
+            playlist: m.playlist, track: t.id, direction: 1,
+          }))}>
+            <ArrowDown />Ниже в плейлисте
+          </button>
+        </>
       )}
       {id && (
         <>
@@ -410,6 +431,7 @@ export function Dialogs() {
   return (
     <dialog
       aria-label="Действия"
+      className={modal.type === 'playlist-picker' ? 'playlist-picker-dialog' : undefined}
       ref={dialog}
       onCancel={(e) => {
         e.preventDefault();
